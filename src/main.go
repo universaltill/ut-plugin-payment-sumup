@@ -6,7 +6,8 @@
 // proceeds), non-zero = declined (basket intact).
 //
 // Two modes, chosen by settings:
-//   - READER (card-present) when `sumup_reader_id` is set: drives a paired
+//   - READER (card-present) when a reader id is available (the till's per-call `reader_id`, or the
+//     legacy hidden `sumup_reader_id` setting; readers are added on the till's Card readers page): drives a paired
 //     SumUp Solo reader via SumUp's Cloud API — this is SumUp's actual
 //     product (unlike Stripe, SumUp has no synchronous online-charge API a
 //     till can confirm within one blocking call; card-present via a physical
@@ -29,8 +30,8 @@
 // the affiliate app id `sumup_app_id` (Universal Till's integrator key is
 // built in at release time, not a setting — see affiliate.go),
 // `currency` (a picker; default "auto" = the shop's currency, never a
-// silent eur for a UK shop), and optional `sumup_reader_id` (paired
-// reader id, register-scoped).
+// silent eur for a UK shop), and the legacy hidden `sumup_reader_id` setting (paired reader id,
+// register-scoped, never shown; readers are added on the till's Card readers page).
 package main
 
 import (
