@@ -22,7 +22,7 @@ So this plugin has exactly one real production path (**with a reader
 configured**) and one **demo-only** fallback (no reader configured), not two
 real ones:
 
-- **With `sumup_reader_id` set**: drives a paired SumUp Solo reader
+- **With a reader** (added on the till's Card readers page, Settings -> Payments -> Card readers; or the legacy hidden `sumup_reader_id` setting): drives a paired SumUp Solo reader
   via SumUp's Cloud API — starts a checkout on the reader, then polls the
   Transactions API for a terminal result (same shape as the Stripe plugin's
   Terminal-reader polling loop). The till waits 30 seconds for a card
@@ -65,8 +65,7 @@ real ones:
   `currency_mismatch` instead of silently charged in euros (switch the
   setting to Automatic) - but only while the view is readable; if the
   operator denies `view:shop` the old explicit `eur` is used as before.
-- **Card reader ID** (`sumup_reader_id`) (register-scoped) — the paired reader this specific till
-  drives. Required for card payments: with no reader id and Test mode off
+- **Card reader ID** (`sumup_reader_id`) — no longer shown (v1.12.0, ut-docs#8253). Add readers on the till's Card readers page (Settings -> Payments -> Card readers, Universal Till 0.36.3 or later). The setting stays declared but hidden so a till set up earlier keeps its saved id. On a till older than 0.36.3 with no saved reader ID there is no way to add a new reader after this version: update the till first. Card payments need a reader: with no reader id and Test mode off
   (`sumup_test_mode`) a payment is declined `no_reader`; demo behaviour needs
   Test mode switched on.
 
@@ -173,9 +172,9 @@ keys); update the plugin by hand on each till, plugins do not auto-update.
 ## Reader per call and reader state (v1.8.0, ut-docs#6566)
 
 A till with a reader registry names the reader for each card sale (`reader_id`
-in the authorize payload). The plugin uses it instead of `sumup_reader_id`;
+in the authorize payload). The plugin uses it instead of the hidden `sumup_reader_id`;
 with no `reader_id` (an older till, or a single-reader till) it uses the
-setting exactly as before, so v1.x stays backward compatible, and with no id
+hidden setting exactly as before, so v1.x stays backward compatible, and with no id
 anywhere the decisions are unchanged (`no_reader`, or demo in test mode). The
 id must be 1 to 64 letters, digits, `_` or `-` (ids seen are `rdr_...`; the
 prefix is not enforced because it is unverified against the live API). A
@@ -205,8 +204,7 @@ The SumUp affiliate key is generated in the SumUp developer portal
 is a hard-coded constant in `src/affiliate.go` (owner decision 2026-11-19,
 ut-docs#6659; not a secret). A new key means a new constant and a new release.
 Each merchant separately creates their own
-`sumup_api_key` + `sumup_merchant_code` and pairs their own reader for
-`sumup_reader_id`.
+`sumup_api_key` + `sumup_merchant_code` and pairs their own reader, added on the till's Card readers page.
 
 ## Localization (ut-docs#1883, scoping note)
 

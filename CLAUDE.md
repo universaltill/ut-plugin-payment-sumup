@@ -8,8 +8,7 @@ approved, non-zero = declined.
 
 Unlike Stripe, SumUp has no synchronous online-charge API a till can confirm
 within one blocking call — see README's "Design note" for why. So there are
-two branches, not two *real* payment paths: reader-driven (real, needs
-`sumup_reader_id`) and demo (no reader, deterministic, same contract as
+two branches, not two *real* payment paths: reader-driven (real, needs a reader id: per-call `reader_id`, or the hidden legacy `sumup_reader_id`) and demo (no reader, deterministic, same contract as
 `ut-plugin-payment-demo`).
 
 Reader flow: `POST /v0.1/merchants/{code}/readers/{id}/checkout` with
@@ -83,7 +82,7 @@ resolves saved choice > sale currency > `shop.context.v2` shop currency,
 and declines `currency_mismatch` / `currency_unknown` / `unsupported_*` rather
 than charge a guessed or wrong currency (the authorize event carries no
 currency today). 0-decimal CLP/COP/HUF excluded on purpose (README
-"Currencies"). Needs `view:shop` + `views_used`, `min_pos_version` 0.31.9.
+"Currencies"). Needs `view:shop` + `views_used`, `min_pos_version` 0.31.9 (now 0.36.3, #8253).
 
 Build: `scripts/build.sh`.
 
@@ -148,3 +147,5 @@ clears it. Sandbox 2026-11-17: the lookup by
 **Only 4xx is a refusal (v1.10.1, ut-docs#6987):** any other non-2xx on the checkout start (1xx/3xx/5xx/out of range) takes the lost-reply path (terminate, lookup by foreign id, attempt kept); only 400-499 clears the attempt and uses `readerStartDecline`.
 
 **Reconcile parsing (v1.11.0, ut-docs#6579):** `src/reconcile.go` (untagged, `reconcile_test.go`) has the pure payouts/history parsers and `buildReconcile` for ADR-0201's `payment.sumup.reconcile`; no event route, storage or HTTP yet (universal-till#6578). Decimals are parsed from text into minor units, never float64; a deduction is always negative; unmatched or inexact records go to `cannot_match`, 403 = `scope_missing`. Join: payout `transaction_code` -> history `id` (= `.authorize` ref). Fixtures are from the schema, not yet a sandbox merchant.
+
+**Reader id hidden, not removed (v1.12.0, ut-docs#8253):** the Card reader ID field is gone from the settings screen (readers live on the till's Card readers page), but `sumup_reader_id` stays DECLARED with a `show_when` that can never be met (`currency` in `["never"]`). Do NOT delete the declaration: a till's `ReconcilePluginSettings` deletes undeclared keys on plugin upgrade, and tills do not enforce `min_pos_version` today (installer hard-codes 2.5.0), so an older till would lose its only reader. `chooseReader`'s setting fallback stays. `src/reader_setting_hidden_test.go` pins it. Removal waits for core enforcing `min_pos_version` (ut-docs#8253 follow-ups). `min_pos_version` 0.36.3 (first till with the Card readers page, #8253) is a declaration of intent, not a protection.

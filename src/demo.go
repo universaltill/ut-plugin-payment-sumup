@@ -9,7 +9,8 @@ import (
 	"strings"
 )
 
-// demoAuthorize is the authorize outcome when no `sumup_reader_id` is set.
+// demoAuthorize is the authorize outcome when no reader id is available (no per-call `reader_id`, and the legacy hidden
+// `sumup_reader_id` setting is empty).
 // SumUp has no synchronous online charge a till can confirm inside one
 // blocking call (README "Design note"), so the no-reader path is a test
 // mode, never a real payment: no network call, and the same deterministic
