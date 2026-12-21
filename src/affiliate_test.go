@@ -128,7 +128,7 @@ func TestManifestHasNoAffiliateKeySetting(t *testing.T) {
 	var m struct {
 		Settings []struct {
 			Key     string `json:"key"`
-			Default string `json:"default_value"`
+			Default any    `json:"default_value"` // a bool setting defaults to false
 		} `json:"settings"`
 	}
 	readJSON(t, "../manifest.json", &m)
