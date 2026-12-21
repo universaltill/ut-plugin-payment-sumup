@@ -1,0 +1,109 @@
+package main
+
+// Hook routing decisions, untagged so the dark gate is tested where it is
+// decided (main.go, wasip1 only, just calls these and writes the answer).
+// Every function reads the settings through get and builds a SumUp client
+// through mk only when it will use one.
+
+import (
+	"encoding/json"
+	"strings"
+	"time"
+)
+
+// apiMaker builds the SumUp client (main.go: hostSumUp).
+type apiMaker func(apiKey, merchantCode string) sumupAPI
+
+// chargeBase is what both checkouts share for one authorize call.
+type chargeBase struct {
+	api          sumupAPI
+	clk          clock
+	kv           kvStore
+	affiliateKey string
+	appID        string
+	merchantCode string
+	currency     string
+	readerID     string
+	requestID    string
+	amount       int64
+	start        time.Time
+}
+
+// planCharge picks the checkout for an authorize call: exactly one of solo
+// and goc is set. With the preview off it is always the v1.12.0 Solo charge
+// with no tip screen, whatever the capability settings or the payload's
+// reader_kind say. tipInvalid: the tip setting is set but unusable (the
+// caller logs it; the tip screen stays off).
+func planCharge(get func(string) string, payloadKind string, b chargeBase) (solo *readerCharger, goc *goCharge, tipInvalid bool) {
+	caps := capsOptions(get, payloadKind)
+	if caps.readerKind == "go" {
+		return nil, &goCharge{
+			api: b.api, clk: b.clk, kv: b.kv, affiliateKey: b.affiliateKey, appID: b.appID,
+			merchantCode: b.merchantCode, currency: b.currency, readerID: b.readerID,
+			requestID: b.requestID, amount: b.amount, start: b.start,
+		}, false
+	}
+	return &readerCharger{
+		api: b.api, clk: b.clk, kv: b.kv, affiliateKey: b.affiliateKey, appID: b.appID,
+		merchantCode: b.merchantCode, currency: b.currency, readerID: b.readerID,
+		requestID: b.requestID, amount: b.amount, start: b.start,
+		tipRates: caps.tipRates, tipTimeout: caps.tipTimeout,
+	}, nil, caps.tipInvalid
+}
+
+// readersHookAnswer is payment.sumup.readers' stdout JSON. Op "list" is
+// served only with the preview on; everything else is v1.12.0's answer.
+func readersHookAnswer(get func(string) string, mk apiMaker, p eventPayload) []byte {
+	key := strings.TrimSpace(get("sumup_api_key"))
+	merchant := strings.TrimSpace(get("sumup_merchant_code"))
+	if key == "" {
+		rows := []readerState{}
+		if p.Op == "state" {
+			for i, r := range p.Readers {
+				if i >= maxStateReaders {
+					break
+				}
+				rows = append(rows, readerState{ReaderID: r, State: "unknown", Reason: "no_api_key"})
+			}
+		}
+		b, _ := json.Marshal(map[string]any{"readers": rows})
+		return b
+	}
+	if readersListOn(get, p.Op) {
+		return readersListAnswer(mk(key, merchant), time.Now)
+	}
+	if p.Op != "state" {
+		// v1.12.0: any other op answers an empty list with no call.
+		b, _ := json.Marshal(map[string]any{"readers": []readerState{}})
+		return b
+	}
+	return readersAnswer(mk(key, merchant), merchant, p)
+}
+
+// receiptHookFromSettings is payment.sumup.receipt's stdout JSON; dark, it
+// builds no client and makes no call.
+func receiptHookFromSettings(get func(string) string, mk apiMaker, ref string) []byte {
+	if !capsEnabled(get) {
+		return capHookDark()
+	}
+	var api sumupAPI
+	if k := strings.TrimSpace(get("sumup_api_key")); k != "" {
+		api = mk(k, strings.TrimSpace(get("sumup_merchant_code")))
+	}
+	return receiptHookAnswer(true, api, ref)
+}
+
+// setupFromSettings builds the setup card; dark, it has no client and
+// answers an empty document (setupCtx.answer).
+func setupFromSettings(get func(string) string, mk apiMaker, kv kvStore, now func() time.Time) *setupCtx {
+	c := &setupCtx{kv: kv, now: now, enabled: capsEnabled(get)}
+	if !c.enabled {
+		return c
+	}
+	if k := strings.TrimSpace(get("sumup_api_key")); k != "" {
+		if m := strings.TrimSpace(get("sumup_merchant_code")); m != "" {
+			c.api = mk(k, m)
+		}
+	}
+	return c
+}

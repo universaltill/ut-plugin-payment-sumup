@@ -1,7 +1,7 @@
 {
   "id": "com.universaltill.payment-sumup",
   "name": "SumUp Card Payments",
-  "version": "1.12.0",
+  "version": "1.13.0",
   "description": "Take card payments through SumUp. With a SumUp Solo reader added on the till's Card readers page (Settings -> Payments -> Card readers, Universal Till 0.36.3 or later), the till drives the reader directly for a real card-present tap/insert, and a tip the customer picks on the reader syncs back to the till automatically. With test mode switched on (sumup_test_mode) it runs in test mode: no card is charged and nothing is sent to SumUp (amounts ending .13 decline, .99 time out, anything else approves). Refunding a SumUp reader sale on the till refunds the original transaction automatically (a refund of a test-mode sale is approved with nothing to send back). Without a reader or with no API key a payment is declined, never approved as a test. Cards are charged in your shop's currency; the currency setting can pin it, and a choice that does not match the till's currency is declined rather than charged. Set your SumUp API key and merchant code in the settings; Universal Till's own SumUp affiliate key is built in, and the affiliate app id defaults to Universal Till's.",
   "author": "Universal Till",
   "website": "https://universaltill.com",
@@ -158,6 +158,69 @@
           "never"
         ]
       }
+    },
+    {
+      "key": "sumup_tip_percents",
+      "default_value": "",
+      "scope": "global",
+      "label": "payment_sumup.tip_percents.label",
+      "help": "payment_sumup.tip_percents.help",
+      "show_when": {
+        "key": "sumup_capabilities_preview",
+        "in": [
+          "true"
+        ]
+      }
+    },
+    {
+      "key": "sumup_tip_timeout",
+      "default_value": "30",
+      "scope": "global",
+      "label": "payment_sumup.tip_timeout.label",
+      "help": "payment_sumup.tip_timeout.help",
+      "show_when": {
+        "key": "sumup_capabilities_preview",
+        "in": [
+          "true"
+        ]
+      }
+    },
+    {
+      "key": "sumup_reader_kind",
+      "default_value": "solo",
+      "scope": "register",
+      "type": "choice",
+      "label": "payment_sumup.reader_kind.label",
+      "help": "payment_sumup.reader_kind.help",
+      "options": [
+        {
+          "value": "solo",
+          "label": "payment_sumup.reader_kind.opt.solo"
+        },
+        {
+          "value": "go",
+          "label": "payment_sumup.reader_kind.opt.go"
+        }
+      ],
+      "show_when": {
+        "key": "sumup_capabilities_preview",
+        "in": [
+          "true"
+        ]
+      }
+    },
+    {
+      "key": "sumup_capabilities_preview",
+      "default_value": "false",
+      "scope": "global",
+      "label": "payment_sumup.capabilities_preview.label",
+      "help": "payment_sumup.capabilities_preview.help",
+      "show_when": {
+        "key": "sumup_app_id",
+        "in": [
+          "never"
+        ]
+      }
     }
   ],
   "entrypoint": "./bin/plugin.wasm",
@@ -177,6 +240,10 @@
     {
       "event": "payment.sumup.readers",
       "action": "sumup.readers"
+    },
+    {
+      "event": "payment.sumup.receipt",
+      "action": "sumup.receipt"
     }
   ],
   "views_used": [

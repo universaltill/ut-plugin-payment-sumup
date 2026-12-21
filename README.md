@@ -197,6 +197,27 @@ on `original_payments[]` is accepted and ignored: a removed or offline reader
 never blocks a refund. Amounts to the reader checkout stay integer minor
 units; reader ids are logged masked at most.
 
+## Capabilities preview (v1.13.0, off by default, UNVERIFIED)
+
+Built and tested only against a fake SumUp made from SumUp's published API
+docs, never against a real SumUp account, so all of it is switched off. The
+hidden setting `sumup_capabilities_preview` (default `false`; set to `true`) turns it on for one
+shop; while it is off the plugin behaves exactly as v1.12.0.
+
+- **Tip screen**: `sumup_tip_percents` (three percentages) and
+  `sumup_tip_timeout` ask the reader for a tip screen on each checkout. Not
+  usable yet: SumUp's shortest tip screen is 30 seconds, but the plugin
+  stops the reader after about 18 seconds to stay inside the till's
+  30-second payment window. This needs a change in the till first.
+- **SumUp Go**: `sumup_reader_kind` = go (or the till's `reader_kind`) uses
+  the Go checkout.
+- **Receipt card block**: hook `payment.sumup.receipt` returns scheme, last
+  four digits, authorisation code, entry mode, verification and receipt
+  number.
+- **Reader setup card** (pair, rename, unpair, menu lock, each behind the
+  manager PIN) and the readers hook's op `list`: in the code, but the card is
+  not declared in the manifest yet (it needs Universal Till 0.43.0 or later).
+
 ## What's still manual
 
 The SumUp affiliate key is generated in the SumUp developer portal

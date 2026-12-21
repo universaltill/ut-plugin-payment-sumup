@@ -93,6 +93,8 @@ type readerCharger struct {
 	requestID    string // the till's authorize event id; "" on an older till
 	amount       int64
 	start        time.Time
+	tipRates     []float64 // tip screen on the reader (tips.go); nil = none, as before
+	tipTimeout   int
 }
 
 func (c *readerCharger) elapsed() time.Duration { return c.clk.now().Sub(c.start) }
@@ -123,8 +125,10 @@ func isFailed(t *transactionPollEntry) bool {
 // status. A decline and a terminate both end FAILED with no reason; a second
 // checkout while one is pending answers 422 READER_BUSY.
 //
-// NOT DONE: no tipping configuration is sent — whether the reader prompts
-// for a tip depends on the merchant's own SumUp settings; see README "Tips".
+// Tips: no tipping configuration is sent unless tipRates is set (tips.go,
+// only with the capabilities preview on, darkgate.go); otherwise whether the
+// reader prompts for a tip depends on the merchant's own SumUp settings; see
+// README "Tips".
 func (c *readerCharger) run() readerOutcome {
 	// 0. A retry of the same tender: settle the earlier checkout first. A
 	// late tap that went through is this sale's payment.
@@ -158,14 +162,19 @@ func (c *readerCharger) run() readerOutcome {
 	if foreignID != "" {
 		affiliate["foreign_transaction_id"] = foreignID
 	}
-	reqBody, _ := json.Marshal(map[string]any{
+	checkoutBody := map[string]any{
 		"total_amount": map[string]any{
 			"currency":   strings.ToUpper(c.currency),
 			"minor_unit": 2,
 			"value":      c.amount, // already minor units, no conversion needed
 		},
 		"affiliate": affiliate,
-	})
+	}
+	if len(c.tipRates) == 3 {
+		checkoutBody["tip_rates"] = c.tipRates
+		checkoutBody["tip_timeout"] = c.tipTimeout
+	}
+	reqBody, _ := json.Marshal(checkoutBody)
 	// Record the foreign id BEFORE the call: the host may kill the plugin at
 	// 30 s while SumUp has already taken the checkout and the reply hangs;
 	// the re-tap of Pay must then find and settle it, not start a second one.
