@@ -315,6 +315,11 @@ type hostSumUp struct{ apiKey, merchantCode string }
 // (merchant.go); the reader and refund flows keep taking it as a parameter.
 func (h hostSumUp) merchant() string { return h.merchantCode }
 
+// newHostSumUp is wiring.go's apiMaker.
+func newHostSumUp(apiKey, merchantCode string) sumupAPI {
+	return hostSumUp{apiKey: apiKey, merchantCode: merchantCode}
+}
+
 func (h hostSumUp) call(method, path string, body []byte) ([]byte, int, bool) {
 	return sumupCall(method, path, h.apiKey, body)
 }
@@ -426,32 +431,25 @@ func main() {
 		decline(amount, currency, "no_merchant_code")
 	}
 	affKey, appID := affiliateConfig(setting)
-	// Capabilities (darkgate.go): with the preview off this is the v1.12.0
-	// Solo charge with no tip screen.
-	caps := capsOptions(setting, ev.Payload.ReaderKind)
-	if caps.readerKind == "go" {
-		g := &goCharge{
-			api: hostSumUp{apiKey: apiKey, merchantCode: merchantCode}, clk: realClock{}, kv: pluginKV,
-			affiliateKey: affKey, appID: appID, merchantCode: merchantCode, currency: currency,
-			readerID: readerID, requestID: ev.ID, amount: amount, start: start,
-		}
-		if out := g.run(); out.approved {
+	// Capabilities (darkgate.go, wiring.go): with the preview off this is
+	// the v1.12.0 Solo charge with no tip screen.
+	solo, goc, tipInvalid := planCharge(setting, ev.Payload.ReaderKind, chargeBase{
+		api: hostSumUp{apiKey: apiKey, merchantCode: merchantCode}, clk: realClock{}, kv: pluginKV,
+		affiliateKey: affKey, appID: appID, merchantCode: merchantCode, currency: currency,
+		readerID: readerID, requestID: ev.ID, amount: amount, start: start,
+	})
+	if goc != nil {
+		if out := goc.run(); out.approved {
 			approveWithTip(amount, currency, out.authCode, out.tip)
 		} else {
 			decline(amount, currency, out.reason)
 		}
 		return
 	}
-	if caps.tipInvalid {
+	if tipInvalid {
 		logf("sumup: sumup_tip_percents is not three different whole percents from 1 to 100; the tip screen stays off")
 	}
-	c := &readerCharger{
-		api: hostSumUp{apiKey: apiKey}, clk: realClock{}, kv: pluginKV,
-		affiliateKey: affKey, appID: appID,
-		merchantCode: merchantCode, currency: currency, readerID: readerID,
-		requestID: ev.ID, amount: amount, start: start,
-		tipRates: caps.tipRates, tipTimeout: caps.tipTimeout,
-	}
+	c := solo
 	if out := c.run(); out.approved {
 		approveWithTip(amount, currency, out.authCode, out.tip)
 	} else {
@@ -461,32 +459,7 @@ func main() {
 
 // readersHook answers payment.sumup.readers and exits 0.
 func readersHook(p eventPayload) {
-	var api sumupAPI
-	if k := strings.TrimSpace(setting("sumup_api_key")); k != "" {
-		api = hostSumUp{apiKey: k}
-	}
-	// Op "list" (readeradmin.go) only with the preview on; otherwise v1.12.0.
-	if api != nil && readersListOn(setting, p.Op) {
-		m := strings.TrimSpace(setting("sumup_merchant_code"))
-		_, _ = os.Stdout.Write(append(readersListAnswer(hostSumUp{apiKey: strings.TrimSpace(setting("sumup_api_key")), merchantCode: m}), '\n'))
-		os.Exit(0)
-	}
-	var out []byte
-	if api == nil {
-		rows := []readerState{}
-		if p.Op == "state" {
-			for i, r := range p.Readers {
-				if i >= maxStateReaders {
-					break
-				}
-				rows = append(rows, readerState{ReaderID: r, State: "unknown", Reason: "no_api_key"})
-			}
-		}
-		out, _ = json.Marshal(map[string]any{"readers": rows})
-	} else {
-		out = readersAnswer(api, strings.TrimSpace(setting("sumup_merchant_code")), p)
-	}
-	_, _ = os.Stdout.Write(append(out, '\n'))
+	_, _ = os.Stdout.Write(append(readersHookAnswer(setting, newHostSumUp, p), '\n'))
 	os.Exit(0)
 }
 
@@ -513,30 +486,14 @@ func refundTxn(apiKey string, testMode bool, p eventPayload, currency string) {
 // prints on its own receipt, for the till to put on its receipt. Dark unless
 // the capabilities preview is on (darkgate.go).
 func receiptHook(p eventPayload) {
-	enabled := capsEnabled(setting)
-	var api sumupAPI
-	if enabled {
-		if k := strings.TrimSpace(setting("sumup_api_key")); k != "" {
-			api = hostSumUp{apiKey: k, merchantCode: strings.TrimSpace(setting("sumup_merchant_code"))}
-		}
-	}
-	_, _ = os.Stdout.Write(append(receiptHookAnswer(enabled, api, p.TransactionRef), '\n'))
+	_, _ = os.Stdout.Write(append(receiptHookFromSettings(setting, newHostSumUp, p.TransactionRef), '\n'))
 	os.Exit(0)
 }
 
 // uiMain answers a ui.view.ask / ui.action.ask event (the setup card) and
 // exits. Dark (empty document, no call) unless the preview is on.
 func uiMain(raw []byte) {
-	enabled := capsEnabled(setting)
-	var api sumupAPI
-	if enabled {
-		if k := strings.TrimSpace(setting("sumup_api_key")); k != "" {
-			if m := strings.TrimSpace(setting("sumup_merchant_code")); m != "" {
-				api = hostSumUp{apiKey: k, merchantCode: m}
-			}
-		}
-	}
-	c := &setupCtx{api: api, kv: pluginKV, now: time.Now, enabled: enabled}
+	c := setupFromSettings(setting, newHostSumUp, pluginKV, time.Now)
 	_, _ = os.Stdout.Write(append(c.answer(parseUIEvent(raw)), '\n'))
 	os.Exit(0)
 }

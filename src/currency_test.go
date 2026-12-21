@@ -71,7 +71,7 @@ func TestPickerMatchesManifestAndLocales(t *testing.T) {
 		Locales  []string `json:"locales"`
 		Settings []struct {
 			Key, Type, Label, Help string
-			DefaultValue           any `json:"default_value"` // a bool setting defaults to false
+			DefaultValue           string `json:"default_value"`
 			Options                []struct{ Value, Label string }
 		}
 		ViewsUsed   []string `json:"views_used"`

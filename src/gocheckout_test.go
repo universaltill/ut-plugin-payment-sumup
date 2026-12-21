@@ -20,7 +20,7 @@ func goCharger(f *loopSumUp, kv memKV, reqID string) (*goCharge, *fakeClock) {
 	clk := &fakeClock{t: time.Unix(1_800_000_000, 0)}
 	r := f.addReader("Go", "paired")
 	return &goCharge{api: f.api(), clk: clk, kv: kv, affiliateKey: "test-key-not-real", appID: "com.example.test",
-		merchantCode: fMerchant, currency: "GBP", readerID: r.ID, requestID: reqID, amount: 1250}, clk
+		merchantCode: fMerchant, currency: "GBP", readerID: r.ID, requestID: reqID, amount: 1250, start: clk.t}, clk
 }
 
 func TestGoCheckoutApprovesOnlyAfterTheTransactionReadsBackSuccessful(t *testing.T) {
@@ -69,9 +69,11 @@ func TestGoCheckoutDefiniteRefusalsAndUnknowns(t *testing.T) {
 		body   string
 		want   string
 	}{
-		{400, `{"title":"x"}`, "request_rejected"},
-		{401, `{"title":"x"}`, "invalid_api_key"},
-		{404, `{"title":"x"}`, "reader_not_found"},
+		// main's readerStartDecline slugs (the till already maps them).
+		{400, `{"title":"x"}`, "reader_start_failed"},
+		{401, `{"title":"x"}`, "auth_failed"},
+		{404, `{"title":"x"}`, "no_reader"},
+		{422, `{"errors":{"type":"READER_BUSY"}}`, "reader_busy"},
 		{422, `{"errors":{"type":"READER_OFFLINE","detail":"rdr_SECRET"}}`, "reader_offline"},
 		{422, `{"title":"x"}`, "reader_start_failed"},
 	} {
@@ -172,5 +174,79 @@ func TestChooseReaderKind(t *testing.T) {
 		if got := chooseReaderKind(c.p, c.s); got != c.want {
 			t.Errorf("%q/%q: %q want %q", c.p, c.s, got, c.want)
 		}
+	}
+}
+
+// Only a 4xx is a definite refusal (as main's Solo flow, ut-docs#6987): a 3xx
+// may have started the payment, so it is read back and the attempt is kept.
+func TestGoCheckoutNon4xxIsNotARefusal(t *testing.T) {
+	f := newLoopSumUp(t)
+	f.goStatus, f.goBody = 302, ``
+	kv := memKV{}
+	ch, _ := goCharger(f, kv, "req-3xx")
+	if out := ch.run(); out.approved || out.reason != "outcome_unknown" {
+		t.Fatalf("%+v", out)
+	}
+	if rec, found := findAttempt(kv, "req-3xx"); !found || rec.Ref == "" {
+		t.Fatal("a 3xx must keep the attempt for the re-tap")
+	}
+}
+
+// slowAPI advances the clock on the blocking go-checkout POST.
+type slowAPI struct {
+	merchAPI2
+	clk  *fakeClock
+	took time.Duration
+}
+
+func (s slowAPI) call(m, p string, b []byte) ([]byte, int, bool) {
+	body, st, ok := s.merchAPI2.call(m, p, b)
+	if m == "POST" && strings.HasSuffix(p, "/go-checkout") {
+		s.clk.t = s.clk.t.Add(s.took)
+	}
+	return body, st, ok
+}
+
+func TestGoCheckoutStartsNoCallAfterTheHardDeadline(t *testing.T) {
+	// The POST blocks past hardDeadline: no read-back is started, unknown.
+	f := newLoopSumUp(t)
+	f.goBody = `{"data":{"transaction_code":"TSLOW"}}`
+	f.txns["uslow"] = &fTxn{ID: "uslow", Code: "TSLOW", Status: "SUCCESSFUL", Amount: 1250}
+	kv := memKV{}
+	c, clk := goCharger(f, kv, "req-slow")
+	c.api = slowAPI{f.api(), clk, hardDeadline + time.Second}
+	if out := c.run(); out.approved || out.reason != "outcome_unknown" {
+		t.Fatalf("%+v", out)
+	}
+	if n := f.count("GET", "/transactions"); n != 0 {
+		t.Fatalf("%d lookups started after the %s deadline", n, hardDeadline)
+	}
+	if rec, _ := findAttempt(kv, "req-slow"); rec.Ref == "" {
+		t.Fatal("the attempt must stay for the re-tap to settle")
+	}
+	// Already past the deadline before anything: no call at all.
+	f2 := newLoopSumUp(t)
+	c2, clk2 := goCharger(f2, memKV{}, "req-late")
+	clk2.t = clk2.t.Add(hardDeadline)
+	if out := c2.run(); out.approved || out.reason != "outcome_unknown" || len(f2.reqs) != 0 {
+		t.Fatalf("%+v, %d calls", out, len(f2.reqs))
+	}
+}
+
+// A Solo checkout on record for the same request id (the reader kind changed
+// between taps) is never overwritten by a Go charge: it may have been paid.
+func TestGoCheckoutNeverOverwritesASoloAttempt(t *testing.T) {
+	f := newLoopSumUp(t)
+	kv := memKV{}
+	c, clk := goCharger(f, kv, "req-mix")
+	putAttempt(kv, attemptEntry{ID: "req-mix", Ref: "ut-req-mix-1799999990", At: clk.t.Unix() - 10})
+	if out := c.run(); out.approved || out.reason != "outcome_unknown" {
+		t.Fatalf("%+v", out)
+	}
+	if n := f.count("POST", "go-checkout"); n != 0 {
+		t.Fatalf("started a Go charge over a Solo attempt (%d posts)", n)
+	}
+	if rec, _ := findAttempt(kv, "req-mix"); rec.Ref != "ut-req-mix-1799999990" {
+		t.Fatalf("Solo attempt overwritten: %+v", rec)
 	}
 }

@@ -8,14 +8,15 @@ package main
 // payload.approved set. We still refuse an action that arrives without it.
 //
 // Custody: DIRECT. The shop's SumUp API key is a plugin secret on the till (as
-// it has been since v1.0); this card calls SumUp with it. The owner rule "no
-// secret on the till" is met only by relay custody (like Teya/Dojo), which
-// needs a SumUp engine in ut-cloud: see the request list in CLAUDE.md. Every
-// call goes through the sumupAPI seam, so the relay adapter replaces
-// hostSumUp without touching this file.
+// it has been since v1.0); this card calls SumUp with it. Keeping no secret on
+// the till would need relay custody (as the Teya/Dojo plugins use), which
+// needs a SumUp engine in ut-cloud that does not exist yet. Every call goes
+// through the sumupAPI seam, so a relay adapter could replace hostSumUp
+// without touching this file.
 //
-// What is drawn: a table of the merchant's readers (name, model + last four
-// characters of the serial, state), then the forms. No pairing code, PIN or
+// What is drawn: per reader state, a caption (locale key) and a table of
+// those readers (name, model + last four characters of the serial), then the
+// forms. No pairing code, PIN or
 // serial is stored or logged; a notice (one fixed code) fades after a minute.
 
 import (
@@ -229,7 +230,7 @@ func (c *setupCtx) render() []byte {
 		return docJSON(comps, idleRefreshS)
 	}
 	pending := false
-	var tableRows [][]any
+	byState := map[string][][]any{}
 	var opts []map[string]any
 	for _, r := range rows {
 		if r.Status == "processing" {
@@ -239,16 +240,24 @@ func (c *setupCtx) render() []byte {
 		if r.SerialTail != "" {
 			who += " …" + r.SerialTail
 		}
-		tableRows = append(tableRows, []any{r.Name, who, statusWord(r.Status)})
+		st := stateKey(r.Status)
+		byState[st] = append(byState[st], []any{r.Name, who})
 		if r.Status == "paired" {
 			opts = append(opts, map[string]any{"value": r.ID, "label": tLit(r.Name)})
 		}
 	}
-	if len(tableRows) > 0 {
-		comps = append(comps, component{"type": "table",
-			"columns": []map[string]any{{"label": tKey("col.name"), "kind": "text"}, {"label": tKey("col.reader"), "kind": "text"}, {"label": tKey("col.state"), "kind": "text"}},
-			"rows":    tableRows})
-	} else {
+	// A table cell is plain text, so the state is a caption above its own
+	// table (a locale key), never an English word in a cell.
+	for _, st := range setupStates {
+		if len(byState[st]) == 0 {
+			continue
+		}
+		comps = append(comps, component{"type": "text", "text": tKey("state." + st)},
+			component{"type": "table",
+				"columns": []map[string]any{{"label": tKey("col.name"), "kind": "text"}, {"label": tKey("col.reader"), "kind": "text"}},
+				"rows":    byState[st]})
+	}
+	if len(rows) == 0 {
 		comps = append(comps, component{"type": "text", "text": tKey("no_readers")})
 	}
 	comps = append(comps, component{"type": "text", "text": tKey("pair_help")},
@@ -275,17 +284,17 @@ func (c *setupCtx) render() []byte {
 	return docJSON(comps, refresh)
 }
 
-// statusWord: the table cell is data, drawn as given.
-func statusWord(s string) string {
+// setupStates are the captions, in drawing order; each has
+// payment_sumup.setup.state.<state>.
+var setupStates = []string{"paired", "processing", "expired", "unknown"}
+
+// stateKey maps SumUp's reader status to one of setupStates.
+func stateKey(s string) string {
 	switch s {
-	case "paired":
-		return "Paired"
-	case "processing":
-		return "Confirm on the reader"
-	case "expired":
-		return "Expired"
+	case "paired", "processing", "expired":
+		return s
 	}
-	return "Unknown"
+	return "unknown"
 }
 
 func noticeCodeFor(reason string) string {

@@ -197,3 +197,31 @@ func TestSetupNoticeExpiresAndPasscodeIsNeverEchoed(t *testing.T) {
 		t.Fatalf("a notice must fade: %s", mustJSON(d))
 	}
 }
+
+// Reader states are the plugin's locale keys, never hard-coded English (a
+// table cell is plain text, so each state gets its own captioned table).
+func TestSetupViewStatesAreLocaleKeys(t *testing.T) {
+	f := newLoopSumUp(t)
+	f.addReader("Front", "paired")
+	f.addReader("New", "processing")
+	c, _ := setupFor(f)
+	d := render(t, c, "ui.view.ask", "", false, nil)
+	raw, _ := json.Marshal(d)
+	for _, en := range []string{"Paired", "Confirm on the reader", "Expired", "Unknown"} {
+		if strings.Contains(string(raw), `"`+en+`"`) {
+			t.Errorf("hard-coded state %q in %s", en, raw)
+		}
+	}
+	for _, k := range []string{"payment_sumup.setup.state.paired", "payment_sumup.setup.state.processing"} {
+		if !strings.Contains(string(raw), k) {
+			t.Errorf("state key %s missing", k)
+		}
+	}
+	var en map[string]string
+	readJSON(t, "../locales/en.json", &en)
+	for _, st := range []string{"paired", "processing", "expired", "unknown"} {
+		if en["payment_sumup.setup.state."+st] == "" {
+			t.Errorf("locales/en.json lacks payment_sumup.setup.state.%s", st)
+		}
+	}
+}

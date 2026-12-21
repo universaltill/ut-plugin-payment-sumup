@@ -211,9 +211,8 @@
     },
     {
       "key": "sumup_capabilities_preview",
-      "default_value": false,
+      "default_value": "false",
       "scope": "global",
-      "type": "bool",
       "label": "payment_sumup.capabilities_preview.label",
       "help": "payment_sumup.capabilities_preview.help",
       "show_when": {

@@ -119,12 +119,13 @@ func fetchReceipt(api sumupAPI, txnID string) (receiptCard, string) {
 	return out, ""
 }
 
-// receiptAnswer is the hook's stdout JSON.
+// receiptAnswer is the hook's stdout JSON, in the same {"ok","error"}
+// shape as the dark answer (darkgate.go capHookDark).
 func receiptAnswer(r receiptCard, reason string) []byte {
 	if reason != "" {
-		b, _ := json.Marshal(map[string]any{"error": reason})
+		b, _ := json.Marshal(map[string]any{"ok": false, "error": reason})
 		return b
 	}
-	b, _ := json.Marshal(map[string]any{"card": r})
+	b, _ := json.Marshal(map[string]any{"ok": true, "card": r})
 	return b
 }

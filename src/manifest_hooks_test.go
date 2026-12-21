@@ -59,3 +59,23 @@ func TestManifestDeclaresHooksAndKeepsOlderTillsInstallable(t *testing.T) {
 		t.Errorf("countries %v markets %v: SumUp must stay unrestricted", m.Countries, m.Markets)
 	}
 }
+
+// Tills before v0.35.0 accept only untyped, choice and secret settings
+// (isValidSettingType); v1.12.0 installs there and min_pos_version is not
+// enforced, so a newer type would break the update on those tills.
+func TestEverySettingTypeInstallsOnOlderTills(t *testing.T) {
+	var m struct {
+		Settings []struct {
+			Key  string `json:"key"`
+			Type string `json:"type"`
+		} `json:"settings"`
+	}
+	readJSON(t, "../manifest.json", &m)
+	for _, s := range m.Settings {
+		switch s.Type {
+		case "", "choice", "secret":
+		default:
+			t.Errorf("setting %s has type %q: tills before v0.35.0 refuse it", s.Key, s.Type)
+		}
+	}
+}

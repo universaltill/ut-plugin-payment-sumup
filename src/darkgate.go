@@ -5,9 +5,11 @@ package main
 // the reader pairing/settings card and the readers hook's op "list") are
 // proven only against a fake built from SumUp's published docs
 // (sumupfake_test.go), never against real SumUp, so they ship OFF behind one
-// bool plugin setting, default false, that the settings screen never shows
-// (show_when on currency "never", the sumup_reader_id pattern). Turning it
-// on is a setting write for that shop, no new release.
+// plugin setting, untyped with default "false" (a "bool" type is refused by
+// tills before v0.35.0), that the settings screen never shows (show_when on
+// the plain-text sumup_app_id in ["never"]; a choice controller holding a
+// value outside its options would show it). Turning it on is a setting write
+// of "true" for that shop, no new release.
 //
 // Off means exactly the v1.12.0 behaviour: authorize ignores
 // sumup_tip_percents / sumup_tip_timeout / sumup_reader_kind and the

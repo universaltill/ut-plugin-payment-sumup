@@ -3,6 +3,7 @@ package main
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 // Reader pairing and management (ut-docs#8555, #8556) against the loopback
@@ -192,7 +193,7 @@ func TestReadersHookListOp(t *testing.T) {
 	f.addReader("Pending", "processing")
 	b := f.addReader("Back", "paired")
 	f.readers[b.ID].State = "WAITING_FOR_CARD"
-	out := string(readersListAnswer(f.api()))
+	out := string(readersListAnswer(f.api(), time.Now))
 	if !strings.Contains(out, `"reader_id":"`+a.ID+`"`) || !strings.Contains(out, `"label":"Front"`) || !strings.Contains(out, `"state":"ready"`) {
 		t.Fatalf("%s", out)
 	}
@@ -204,5 +205,23 @@ func TestReadersHookListOp(t *testing.T) {
 	}
 	if strings.Contains(out, "SN-") || strings.Contains(out, "serial") {
 		t.Fatalf("serial leaks: %s", out)
+	}
+}
+
+// The list makes one status call per paired reader; past listBudget the rest
+// are offered as "unknown" (still selectable) with no further call.
+func TestReadersListStopsStatusCallsAtTheBudget(t *testing.T) {
+	f := newLoopSumUp(t)
+	for i := 0; i < 5; i++ {
+		f.addReader("R", "paired")
+	}
+	now := time.Unix(1_800_000_000, 0)
+	clock := func() time.Time { now = now.Add(listBudget / 2); return now }
+	out := string(readersListAnswer(f.api(), clock))
+	if n := f.count("GET", "/status"); n >= 5 {
+		t.Fatalf("%d status calls past the budget", n)
+	}
+	if strings.Count(out, `"reader_id"`) != 5 || !strings.Contains(out, `"state":"unknown"`) {
+		t.Fatalf("every paired reader is still offered: %s", out)
 	}
 }

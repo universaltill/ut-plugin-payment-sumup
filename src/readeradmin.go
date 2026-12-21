@@ -22,6 +22,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -29,6 +30,9 @@ var pairingCodeRe = regexp.MustCompile(`^[A-Za-z0-9]{8,9}$`)
 var passcodeRe = regexp.MustCompile(`^[0-9]{4}$`)
 
 const maxReaderName = 500
+
+// listBudget bounds the readers op "list" (sequential status calls).
+const listBudget = 8 * time.Second
 
 type pairedReader struct {
 	ID         string
@@ -315,7 +319,12 @@ type listedReader struct {
 // page offers each paired reader without typing an id; same op Teya answers).
 // Only paired readers; the state comes from the status endpoint, anything
 // unclear is "unknown" (still selectable). No serial number.
-func readersListAnswer(api sumupAPI) []byte {
+//
+// Calls are sequential (1 list + up to maxStateReaders status calls), so no
+// status call starts once listBudget has passed since the hook began: the
+// remaining readers are offered as "unknown" instead.
+func readersListAnswer(api sumupAPI, now func() time.Time) []byte {
+	start := now()
 	rows := []listedReader{}
 	paired, reason := listReaders(api)
 	if reason == "" {
@@ -324,8 +333,11 @@ func readersListAnswer(api sumupAPI) []byte {
 			if r.Status != "paired" {
 				continue
 			}
-			st := oneReaderState(api, code, r.ID)
-			rows = append(rows, listedReader{ReaderID: r.ID, Label: r.Name, State: st.State})
+			state := "unknown"
+			if now().Sub(start) < listBudget {
+				state = oneReaderState(api, code, r.ID).State
+			}
+			rows = append(rows, listedReader{ReaderID: r.ID, Label: r.Name, State: state})
 		}
 	}
 	b, _ := json.Marshal(map[string]any{"readers": rows})

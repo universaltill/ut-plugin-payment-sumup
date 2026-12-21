@@ -201,11 +201,14 @@ units; reader ids are logged masked at most.
 
 Built and tested only against a fake SumUp made from SumUp's published API
 docs, never against a real SumUp account, so all of it is switched off. The
-hidden setting `sumup_capabilities_preview` (default off) turns it on for one
+hidden setting `sumup_capabilities_preview` (default `false`; set to `true`) turns it on for one
 shop; while it is off the plugin behaves exactly as v1.12.0.
 
 - **Tip screen**: `sumup_tip_percents` (three percentages) and
-  `sumup_tip_timeout` ask the reader for a tip screen on each checkout.
+  `sumup_tip_timeout` ask the reader for a tip screen on each checkout. Not
+  usable yet: SumUp's shortest tip screen is 30 seconds, but the plugin
+  stops the reader after about 18 seconds to stay inside the till's
+  30-second payment window. This needs a change in the till first.
 - **SumUp Go**: `sumup_reader_kind` = go (or the till's `reader_kind`) uses
   the Go checkout.
 - **Receipt card block**: hook `payment.sumup.receipt` returns scheme, last

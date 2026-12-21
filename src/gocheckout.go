@@ -59,7 +59,14 @@ type goCharge struct {
 	start        time.Time
 }
 
+// inBudget: no SumUp call starts at or after hardDeadline (reader.go; the
+// host's payment gate is 30 s). A spent budget reads as "not known".
+func (c *goCharge) inBudget() bool { return c.clk.now().Sub(c.start) < hardDeadline }
+
 func (c *goCharge) lookupBy(param, value string) (*transactionPollEntry, bool) {
+	if !c.inBudget() {
+		return nil, false
+	}
 	path := fmt.Sprintf("/v2.1/merchants/%s/transactions?%s=%s", url.PathEscape(c.merchantCode), param, url.QueryEscape(value))
 	body, code, ok := c.api.call("GET", path, nil)
 	switch {
@@ -91,7 +98,15 @@ func (c *goCharge) run() readerOutcome {
 	}
 	now := c.clk.now()
 	seq := 1
-	if rec, found := findAttempt(c.kv, c.requestID); found && rec.Ref != "" && strings.HasPrefix(rec.Ref, goPrefix) {
+	rec, found := findAttempt(c.kv, c.requestID)
+	if found && rec.Ref != "" && !strings.HasPrefix(rec.Ref, goPrefix) {
+		// A Solo checkout for this tender is on record (the reader kind
+		// changed between taps): it may have been paid. Never overwrite it
+		// or charge again; the Solo flow settles it on a re-tap.
+		logf("sumup: a Solo checkout is on record for this tender; not starting a Go charge")
+		return refusedReader("outcome_unknown")
+	}
+	if found && rec.Ref != "" {
 		seq = rec.Seq
 		if seq < 1 {
 			seq = 1
@@ -122,9 +137,14 @@ func (c *goCharge) run() readerOutcome {
 		"affiliate":             map[string]any{"app_id": appID, "key": c.affiliateKey},
 	})
 	path := fmt.Sprintf("/v0/merchants/%s/readers/%s/go-checkout", url.PathEscape(c.merchantCode), c.readerID)
+	if !c.inBudget() {
+		return refusedReader("outcome_unknown")
+	}
 	body, status, ok := c.api.call("POST", path, reqBody)
-	if !ok || status >= 500 {
-		// May have been charged: read it back by our own id; nothing found = unknown.
+	if !ok || status < 400 && (status < 200 || status >= 300) || status >= 500 {
+		// May have been charged (lost reply, 5xx, or a non-4xx non-2xx such as
+		// a 3xx, as the Solo flow treats it, ut-docs#6987): read it back by our
+		// own id; nothing found = unknown. The attempt stays for the re-tap.
 		if t, ok := c.lookupBy("client_transaction_id", clientID); ok {
 			if out, done := c.verdict(t); done {
 				return out
@@ -132,17 +152,12 @@ func (c *goCharge) run() readerOutcome {
 		}
 		return refusedReader("outcome_unknown")
 	}
-	if status < 200 || status >= 300 {
+	if status >= 400 && status < 500 {
+		// A definite refusal: main's fixed slugs (readerdecline.go), which the
+		// till already maps to cashier text; SumUp's text is never passed on.
 		putAttempt(c.kv, attemptEntry{ID: c.requestID})
-		switch status {
-		case 400:
-			return refusedReader("request_rejected")
-		case 401:
-			return refusedReader("invalid_api_key")
-		case 404:
-			return refusedReader("reader_not_found")
-		}
-		code, _ := readerStartDecline(status, body)
+		code, sumupType := readerStartDecline(status, body)
+		logReaderRefusal(status, code, sumupType)
 		return refusedReader(code)
 	}
 	var reply struct {
