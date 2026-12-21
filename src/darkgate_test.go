@@ -130,7 +130,10 @@ func TestManifestDeclaresTheDarkFlagOffAndHidden(t *testing.T) {
 	if s.Type != "bool" || s.Default != false {
 		t.Errorf("%s must be a bool defaulting to false: %+v", capsFlagSetting, s)
 	}
-	if s.ShowWhen == nil || s.ShowWhen.Key != "currency" || len(s.ShowWhen.In) != 1 || s.ShowWhen.In[0] != "never" {
+	// Controller is a plain-text setting: a choice controller holding a value
+	// outside its options (an old free-text currency) shows the field (core
+	// showWhenHidden), a text controller never does.
+	if s.ShowWhen == nil || s.ShowWhen.Key != "sumup_app_id" || len(s.ShowWhen.In) != 1 || s.ShowWhen.In[0] != "never" {
 		t.Errorf("%s must never show on the settings screen: %+v", capsFlagSetting, s.ShowWhen)
 	}
 	for _, key := range []string{"sumup_tip_percents", "sumup_tip_timeout", "sumup_reader_kind"} {
@@ -144,4 +147,23 @@ func TestManifestDeclaresTheDarkFlagOffAndHidden(t *testing.T) {
 			t.Errorf("%s must show only when %s is on: %+v", key, capsFlagSetting, w)
 		}
 	}
+}
+
+func TestDarkFlagControllerIsPlainText(t *testing.T) {
+	var m struct {
+		Settings []struct {
+			Key  string `json:"key"`
+			Type string `json:"type"`
+		} `json:"settings"`
+	}
+	readJSON(t, "../manifest.json", &m)
+	for _, s := range m.Settings {
+		if s.Key == "sumup_app_id" {
+			if s.Type != "" && s.Type != "text" {
+				t.Fatalf("sumup_app_id controls the hidden flag and must stay plain text, got %q", s.Type)
+			}
+			return
+		}
+	}
+	t.Fatal("sumup_app_id not declared")
 }

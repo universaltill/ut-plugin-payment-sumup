@@ -217,7 +217,7 @@
       "label": "payment_sumup.capabilities_preview.label",
       "help": "payment_sumup.capabilities_preview.help",
       "show_when": {
-        "key": "currency",
+        "key": "sumup_app_id",
         "in": [
           "never"
         ]
