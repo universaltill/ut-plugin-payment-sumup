@@ -20,8 +20,8 @@ const (
 	slowPoll        = 2 * time.Second
 	checkoutEvery   = 5 * time.Second // Get checkout is read this often while no transaction shows
 	// endProof: how long an end must stand before it is believed. In the
-	// sandbox (2026-11-17) a refused payment showed about 40 s after the
-	// refusal and a paid one after about 15 s: one measurement, no promise.
+	// sandbox (2026-11-17) the lookup answered 404 for about 40 s before a
+	// refused payment showed: one measurement, no promise.
 	endProof     = 60 * time.Second
 	endReads     = endProof + 10*time.Second // look this long for the end of a stopped payment
 	offlineReads = 30 * time.Second          // the same when SumUp did not answer at all

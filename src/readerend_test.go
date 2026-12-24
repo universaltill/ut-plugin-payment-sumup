@@ -6,8 +6,9 @@ import (
 )
 
 // Independent review of PR 35 (2026-12-24). In the sandbox (2026-11-17) SumUp
-// answered 404 for a refused payment for about 40 s before the transaction
-// showed, and about 15 s for a paid one. So "the checkout is over and there is
+// answered 404 for about 40 s before a refused payment showed (the note does not
+// say when Pay was pressed), and for about 15 s while a checkout was still
+// pending. So "the checkout is over and there is
 // no transaction" proves nothing at first.
 
 const sandboxLag = 40 * time.Second

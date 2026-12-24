@@ -118,22 +118,55 @@ declines `no_merchant_code` (nothing is sent, and the old path is never used
 as an automatic fallback). A refund whose reference is
 not a `demo-` one always goes to SumUp, whatever the reader setting; a `demo-`
 reference (a test-mode sale) is approved with nothing to send back. SumUp's
-refund call has no idempotency key, so a refund sent for an event id is
-recorded (last 8) and a repeat is answered from it (v1.6.0, ut-docs#6598).
-After a lost reply a retry first reads the transaction's refund events
-(v1.14.0, ut-docs#8554): exactly one refund of this amount at that moment means
-that ours went through (one that is still `REFUND_PENDING` does not count).
-Without that proof a partial refund declines
-`refund_outcome_unknown` (check the SumUp dashboard); a full refund is sent
-again, and a refusal counts as "already refunded" only when SumUp says that
-nothing is left. Every refund request without a definite answer (no reply, 5xx,
-3xx, 408) declines `refund_outcome_unknown`, never `network_error`: the till
-would take that for "nothing sent" and start a new refund. The plugin cannot
-tell a shop that was offline from a lost reply, so both end this way. While a
-refund on a payment has no answer, no other refund is sent on that payment. If that record cannot be
-written, nothing is sent to SumUp and the refund declines
-`refund_storage_error` (`refund_partial` when an earlier leg of a split refund
-already went through); retry it once storage works (v1.9.2, ut-docs#6650).
+refund call has no idempotency key, so each refund has its own file on the till,
+written and read back before SumUp is asked (v1.14.0; before, a list of the last
+8, still read). A repeat of a finished refund is answered from it. If the file
+cannot be written, nothing is sent: `refund_not_sent`.
+
+**What the till is told (v1.14.0, ut-docs#8554).** SumUp's own code only goes to
+the plugin's log.
+
+| Code | Meaning |
+|---|---|
+| `refund_denied` | SumUp refused it (a definite 4xx) |
+| `refund_not_sent` | Certain: no refund request left the till. The plugin first reads the payment; without an answer (offline) it sends nothing |
+| `refund_outcome_unknown` | Every doubt: no reply, 5xx, 3xx, 408, or an earlier try of this refund that is still open |
+| `refund_partial` | A split refund: one part went back, a later one did not |
+
+**A refund without an answer.** The next try reads the payment at SumUp first.
+
+- The same refund again: one refund event of this amount at that moment means
+  that it went through. A refund of the whole payment is sent again, because SumUp
+  refuses more than what is left. A part refund is sent again only when it is
+  proven that the first one never went through: the payment can be read, 24 hours
+  have passed, no refund event is unexplained and SumUp's `refunded_amount` has
+  not changed.
+- A new refund on the same payment: if SumUp shows the first one and the amounts
+  are equal, the new refund **is** that one: it is recorded and nothing is sent.
+  (So if a customer really is due the same amount a second time, start that
+  refund once more.) With another amount the first one is closed and the new one
+  is sent. If SumUp shows nothing, only a refund of the whole payment is sent
+  before the 24 hours are over.
+- A refund that SumUp shows as pending stays unknown until SumUp changes it.
+
+**The way out for the shop, till v0.45.0.** While a refund is unknown the sale
+takes no other refund, cash neither.
+
+1. Open the refund screen of the sale and repeat the same refund (online).
+2. Still unknown: look at the payment in the SumUp app or dashboard.
+3. Restart the till. The refund is then listed under Settings > Payments >
+   Payments needing attention. A manager chooses "Mark as handled" (PIN).
+4. The money did not go back: refund again from the refund screen, by card (whole
+   payment, or a part after 24 hours) or in cash. The money did go back: refund the same amount by
+   card once more, the plugin only records it.
+
+A till with universal-till PR 3128 lists it at once, without a restart.
+
+**A sale while the shop is offline.** The plugin asks for the reader's status before
+it starts a payment. No answer: nothing was sent, `network_error`, the basket is
+free and cash works. If the connection drops with the start request itself, the
+card may have been charged: `outcome_unknown`, the basket is locked, and Pay again
+once online settles it. If it never settles, check SumUp and clear the basket.
 
 **Reader start refusals (v1.10.0, ut-docs#6961).** When SumUp refuses to start a
 reader checkout, the sale declines with a specific code the till shows in
@@ -153,10 +186,9 @@ reference declines `invalid_refund_amount` / `unknown_original_payment`; more
 than 16 legs declines `too_many_original_payments`. If a later leg is refused after
 an earlier one was refunded, the answer is `refund_partial` (money has already
 moved; nothing is rolled back). Repeating the same refund finishes only the
-legs not yet done, from the same `refunds` record (still one entry per event
-id, last 8, now with a per-leg state). A leg whose reply was lost is resent
-only if it is a full refund of that leg; a partial one declines
-`refund_outcome_unknown`. Without `refund_amount` the single-transaction
+legs not yet done, from the same record (it holds the state of each leg). A leg
+whose reply was lost follows the rules above. After one leg went through, a
+repeat that stops early (no key, no merchant code) is `refund_outcome_unknown`. Without `refund_amount` the single-transaction
 behaviour above is unchanged, and records written by v1.6.0 are still read.
 Downgrading to v1.6.0 after a split refund is not supported. Until the till
 shows these codes, it shows its generic "declined" text for them. Tested
@@ -364,7 +396,7 @@ any live tip amount on a receipt as unconfirmed.
   any 2xx (201) is success. **Not yet sandbox-verified** (owner-run, API only,
   no reader): a full and a partial refund read back from the history, and
   whether `{id}` is our stored `transaction_ref` (the transaction `id`) or its
-  `transaction_code`. Until then a 404 declines `refund_failed`; the plugin
+  `transaction_code`. Until then a 404 declines `refund_denied`; the plugin
   never retries on the legacy path (it could refund twice). Earlier versions
   sent `POST /v0.1/me/refund/{txn_id}`, which the hidden setting
   `sumup_refund_legacy_api` = `true` still chooses by hand, with a major-unit decimal (answered 204
