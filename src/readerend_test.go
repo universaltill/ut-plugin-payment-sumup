@@ -108,11 +108,12 @@ func TestIdleReaderIsNoProofAtOnce(t *testing.T) {
 	if out := runWait(t, newCapsCharger(f, kv, "a", 0), clk); !out.approved || len(f.checkouts) != 1 {
 		t.Fatalf("%+v checkouts=%d", out, len(f.checkouts))
 	}
-	// Nothing was ever paid: definite after a minute, and the basket is free.
+	// Nothing was ever paid, but only the inference says so (sale.go): still
+	// unknown, and the next Pay may start afresh (notcharged_test.go).
 	clk, f, kv = newWorld()
 	f.getCheckoutBad = true
 	runWait(t, newCapsCharger(f, kv, "a", 165*time.Second), clk)
-	if out := runWait(t, newCapsCharger(f, kv, "a", 285*time.Second), clk); out.reason != "reader_timeout" || len(f.checkouts) != 1 {
+	if out := runWait(t, newCapsCharger(f, kv, "a", 285*time.Second), clk); out.reason != "outcome_unknown" || len(f.checkouts) != 1 {
 		t.Fatalf("%+v checkouts=%d", out, len(f.checkouts))
 	}
 }

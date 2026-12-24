@@ -80,6 +80,9 @@ type readerOutcome struct {
 	reason   string // decline code otherwise
 	tip      int64  // minor units the customer added on the reader
 	receipt  string // card lines for the till's receipt (receipttext.go)
+	// notCharged: SumUp showed FAILED or CANCELLED for every try of this
+	// request id (not_charged on the decline, ut-docs PR 8775).
+	notCharged bool
 }
 
 type readerCharger struct {
@@ -134,6 +137,37 @@ func isFailed(t *transactionPollEntry) bool {
 // reader prompts for a tip depends on the merchant's own SumUp settings; see
 // README "Tips".
 func (c *readerCharger) run() readerOutcome {
+	if t := recheckUnproven(c.kv, c.requestID, c.canCall, c.lookup); t != nil {
+		c.stopLater()
+		return paidReader(t)
+	}
+	return finishSale(c.kv, c.requestID, c.try())
+}
+
+// stopLater: an earlier try turned up paid. A later try of the same payment
+// that may still wait on the reader is stopped, so it cannot take a second
+// card. If SumUp already shows it paid too, both are logged for the shop.
+func (c *readerCharger) stopLater() {
+	rec, found := findAttempt(c.kv, c.requestID)
+	if !found || rec.Ref == "" {
+		return
+	}
+	on := *c
+	if rec.Reader != "" {
+		on.readerID = rec.Reader
+	}
+	if on.canCall() {
+		on.api.call("POST", on.readerPath("terminate"), nil)
+	}
+	if on.canCall() {
+		if t, ok := on.lookup(rec.Ref); ok && t != nil && t.Status == "SUCCESSFUL" {
+			logf("sumup: WARNING two payments for one sale: %s and %s; refund one in SumUp", maskRef(rec.Unproven[0]), maskRef(t.ID))
+		}
+	}
+	putAttempt(c.kv, attemptEntry{ID: c.requestID, Unproven: rec.Unproven})
+}
+
+func (c *readerCharger) try() readerOutcome {
 	if at, asked := cancelledAt(c.kv, c.requestID); asked && c.start.Sub(time.Unix(at, 0)) > cancelMaxAge {
 		c.clearCancel()
 	}
@@ -144,10 +178,17 @@ func (c *readerCharger) run() readerOutcome {
 		if c.caps {
 			return c.settleCaps(rec)
 		}
-		if out, done := c.settleEarlier(rec); done {
+		out, done, guessed := c.settleEarlier(rec)
+		if done {
 			return out
 		}
-		putAttempt(c.kv, attemptEntry{ID: c.requestID})
+		if guessed {
+			if !inferred(c.kv, rec, attemptEntry{ID: c.requestID}) { // sale.go: no later verdict for this id
+				return refusedReader("outcome_unknown")
+			}
+		} else {
+			putAttempt(c.kv, attemptEntry{ID: c.requestID})
+		}
 		if c.elapsed() > retryStartBudget {
 			return refusedReader("previous_attempt_settled")
 		}
@@ -249,7 +290,7 @@ func (c *readerCharger) run() readerOutcome {
 			case t != nil && t.Status == "SUCCESSFUL":
 				return paidReader(t)
 			case c.caps && isFailed(t):
-				return c.ended(c.endCode(t))
+				return c.proven(c.endCode(t))
 			}
 		}
 		return refusedReader("outcome_unknown")
@@ -284,7 +325,7 @@ func (c *readerCharger) run() readerOutcome {
 			case t.Status == "SUCCESSFUL":
 				return paidReader(t)
 			case isFailed(t):
-				return c.ended(c.endCode(t))
+				return c.proven(c.endCode(t))
 			}
 		}
 		c.clk.sleep(c.interval())
@@ -302,9 +343,9 @@ func (c *readerCharger) run() readerOutcome {
 	case t != nil && t.Status == "SUCCESSFUL":
 		return paidReader(t)
 	case isFailed(t) && byCashier:
-		return c.ended("cancelled")
+		return c.proven("cancelled")
 	case isFailed(t):
-		return c.ended("reader_timeout")
+		return c.proven("reader_timeout")
 	}
 	return refusedReader("outcome_unknown")
 }
@@ -319,19 +360,20 @@ func (c *readerCharger) attempt(ref, checkoutID string, at int64) attemptEntry {
 	return e
 }
 
-// settleEarlier resolves a retry's earlier checkout. done=false means it
-// can't have charged the customer and a fresh checkout may start. Preview off
-// only; settleCaps (readerwait.go) does this with the preview on.
-func (c *readerCharger) settleEarlier(rec attemptEntry) (readerOutcome, bool) {
+// settleEarlier resolves a retry's earlier checkout. done=false means a fresh
+// checkout may start: SumUp shows it FAILED or CANCELLED, or guessed = only the
+// inference says that it never read a card (sale.go). Preview off only;
+// settleCaps (readerwait.go) does this with the preview on.
+func (c *readerCharger) settleEarlier(rec attemptEntry) (out readerOutcome, done, guessed bool) {
 	t, ok := c.lookup(rec.Ref)
 	if !ok {
-		return refusedReader("outcome_unknown"), true
+		return refusedReader("outcome_unknown"), true, false
 	}
 	switch {
 	case t == nil:
 		started := time.Unix(rec.At, 0)
 		if rec.At > 0 && c.clk.now().Sub(started) >= settleWindow && c.readerIdle() {
-			return readerOutcome{}, false
+			return readerOutcome{}, false, true
 		}
 		// Too early to tell: make sure the reader is stopped, start nothing.
 		c.api.call("POST", c.readerPath("terminate"), nil)
@@ -342,11 +384,11 @@ func (c *readerCharger) settleEarlier(rec attemptEntry) (readerOutcome, bool) {
 	}
 	switch {
 	case t != nil && t.Status == "SUCCESSFUL":
-		return paidReader(t), true
+		return paidReader(t), true, false
 	case isFailed(t):
-		return readerOutcome{}, false
+		return readerOutcome{}, false, false
 	}
-	return refusedReader("outcome_unknown"), true
+	return refusedReader("outcome_unknown"), true, false
 }
 
 // awaitTransaction re-checks the checkout until it has a final status or until

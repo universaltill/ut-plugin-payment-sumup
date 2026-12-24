@@ -23,6 +23,11 @@ type attemptEntry struct {
 	Checkout string `json:"co,omitempty"`  // SumUp checkout_id
 	Reader   string `json:"rd,omitempty"`  // the reader it was started on
 	Ended    int64  `json:"end,omitempty"` // unix seconds we first saw it over without a transaction
+	// Unproven: references of earlier tries of this id that were closed only by
+	// the inference "no transaction, time over, reader idle" (sale.go). Kept by
+	// every later write of the id until SumUp shows each one FAILED, CANCELLED
+	// or paid.
+	Unproven []string `json:"up,omitempty"`
 }
 
 func loadAttempts(kv kvStore) []attemptEntry {
@@ -45,14 +50,18 @@ func findAttempt(kv kvStore, id string) (attemptEntry, bool) {
 
 // putAttempt stores e (replacing any entry with its id), newest last,
 // trimmed to maxAttempts. A no-op for an empty id (an older till sends none).
-func putAttempt(kv kvStore, e attemptEntry) {
+// The error matters where the record is the only proof (sale.go).
+func putAttempt(kv kvStore, e attemptEntry) error {
 	if e.ID == "" {
-		return
+		return nil
 	}
 	list := make([]attemptEntry, 0, maxAttempts)
 	for _, old := range loadAttempts(kv) {
-		if old.ID != e.ID {
+		switch {
+		case old.ID != e.ID:
 			list = append(list, old)
+		case e.Unproven == nil: // nil = keep; an empty list clears it
+			e.Unproven = old.Unproven
 		}
 	}
 	list = append(list, e)
@@ -62,5 +71,7 @@ func putAttempt(kv kvStore, e attemptEntry) {
 	b, _ := json.Marshal(list)
 	if err := kv.put(attemptsKey, b); err != nil {
 		logf("sumup: could not save the attempt record (%v); a retry of this sale may start a new charge", err)
+		return err
 	}
+	return nil
 }

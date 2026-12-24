@@ -59,6 +59,21 @@ func declineAnswer(amount int64, currency, reason string) []byte {
 	return b
 }
 
+// declineAnswerWith adds not_charged: true when SumUp proved that no try of
+// this request took money.
+func declineAnswerWith(amount int64, currency, reason string, notCharged bool) []byte {
+	b, _ := json.Marshal(declineFieldsWith(amount, currency, reason, notCharged))
+	return b
+}
+
+func declineFieldsWith(amount int64, currency, reason string, notCharged bool) map[string]any {
+	m := declineFields(amount, currency, reason)
+	if notCharged {
+		m["not_charged"] = true // a real boolean; an older till ignores it
+	}
+	return m
+}
+
 func declineFields(amount int64, currency, reason string) map[string]any {
 	return map[string]any{
 		"provider": "sumup", "amount": amount, "currency": currency,

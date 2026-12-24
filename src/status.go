@@ -25,12 +25,15 @@ func statusHookFromSettings(get func(string) string, mk apiMaker, kv kvStore, cl
 	// SumUp has no holds, so capture and release are never ours. Without a
 	// record we do not know what to ask for: that is not "not_found".
 	if found && (p.Kind == "" || p.Kind == "authorize") {
-		if rec.Ref == "" {
+		if rec.Ref == "" && len(rec.Unproven) == 0 {
 			m["outcome"] = "declined" // refused, or ended without a payment
-		} else if key != "" && merchant != "" {
+		} else if rec.Ref != "" && key != "" && merchant != "" {
 			c := &readerCharger{api: mk(key, merchant), clk: clk, kv: kv, merchantCode: merchant,
 				readerID: rec.Reader, start: clk.now(), caps: true, readOnly: true}
 			m = c.statusOf(rec, p)
+		}
+		if len(rec.Unproven) > 0 && m["outcome"] != "approved" {
+			m = map[string]any{"outcome": "pending"} // an earlier try has no proof (sale.go)
 		}
 	}
 	b, _ := json.Marshal(m)

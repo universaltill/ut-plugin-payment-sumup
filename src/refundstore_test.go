@@ -24,21 +24,21 @@ type shopRefund struct {
 // call refuses more than what is left, the transaction shows REFUND events,
 // the history shows refunded_amount.
 type shopSumUp struct {
-	captured    map[string]int64
-	refunds     map[string][]shopRefund
-	now         int64
-	posts       int
-	lose        int  // the next N refund requests get no answer
-	loseUnsent  bool // ... and never reached SumUp
-	pending     bool // new refunds stay REFUND_PENDING
-	hideEvents  bool
-	noHistory   bool
-	rows        bool                             // refunds are own history rows of -amount, no events (sandbox 2026-11-17)
-	refunded    string                           // what refunded_amount says instead of the truth; "-" = no such field
-	row         func(i int, r shopRefund) string // another REFUND row
-	unreadable  bool                             // the transaction answers 500
-	onPost      func()
-	beforeReply func()
+	captured   map[string]int64
+	refunds    map[string][]shopRefund
+	now        int64
+	posts      int
+	lose       int  // the next N refund requests get no answer
+	loseUnsent bool // ... and never reached SumUp
+	pending    bool // new refunds stay REFUND_PENDING
+	hideEvents bool
+	noHistory  bool
+	rows       bool                             // refunds are own history rows of -amount, no events (sandbox 2026-11-17)
+	refunded   string                           // what refunded_amount says instead of the truth; "-" = no such field
+	row        func(i int, r shopRefund) string // another REFUND row
+	unreadable bool                             // the transaction answers 500
+	onPost     func()
+	onGet      func() // runs once, during the next read
 }
 
 func newShop() *shopSumUp {
@@ -84,6 +84,10 @@ func (s *shopSumUp) call(method, path string, body []byte) ([]byte, int, bool) {
 		}
 		s.refunds[ref] = append(s.refunds[ref], shopRefund{b.Amount, s.now, st})
 		return nil, 201, !lose
+	}
+	if f := s.onGet; f != nil {
+		s.onGet = nil
+		f()
 	}
 	u, _ := url.Parse(path)
 	if strings.HasSuffix(u.Path, "/history") {
@@ -168,16 +172,15 @@ func bothShapes(t *testing.T, f func(w *till)) {
 
 const day = int64(86400)
 
-// SumUp shows the lost refund. The till never recorded it, so the next refund
-// of the same amount IS that one; the one after that is a new refund.
+// SumUp shows the lost refund. Its own retry settles it; then the next refund of
+// the same amount is a new one.
 func TestSettledOpenRefundFreesThePayment(t *testing.T) {
 	bothShapes(t, func(w *till) {
 		w.s.lose = 1
 		w.want("e1", 500, declineRefundUnknown, 1, 500)
 		w.s.now += 300
-		w.want("e2", 500, "", 1, 500)
-		w.want("e2", 500, "", 1, 500)                   // a repeat
-		w.want("e1", 500, declineRefundUnknown, 1, 500) // its money is recorded under e2
+		w.want("e2", 500, declineRefundNotSent, 1, 500) // it may be meant as e1
+		w.want("e1", 500, "", 1, 500)
 		w.s.now += 300
 		w.want("e3", 500, "", 2, 1000)
 	})
@@ -210,8 +213,8 @@ func TestWholeRefundPassesAnOpenPart(t *testing.T) {
 	bothShapes(t, func(w *till) { // the open one was the whole payment too, and went through
 		w.s.lose, w.s.hideEvents = 1, true
 		w.want("e1", 1250, declineRefundUnknown, 1, 1250)
-		w.want("e2", 1250, "", 2, 1250)
-		w.want("e1", 1250, declineRefundUnknown, 2, 1250)
+		w.want("e2", 1250, declineRefundDenied, 2, 1250)
+		w.want("e1", 1250, "", 3, 1250)
 	})
 	bothShapes(t, func(w *till) { // SumUp cannot be read, or a refund is pending: not sent
 		w.s.lose = 1
@@ -253,10 +256,13 @@ func TestOpenPartNeverEndsByTime(t *testing.T) {
 				for _, d := range []int64{0, 1, 2, 400} {
 					w.s.now = sentUnix + 300 + d*day
 					for _, id := range []string{"e1", "e2"} {
-						w.refund(id, 500)
+						settled := w.refund(id, 500) == "" && w.s.posts == 1
 						if w.s.posts != 1 || w.s.back("txn-1") != had {
 							t.Errorf("%s, legs=%v old=%v: %s after %d days sent again, back %d", name, w.legs, old, id, d, w.s.back("txn-1"))
 							return
+						}
+						if settled && id == "e1" {
+							return // by proof, for its own id: a later refund is a new one
 						}
 					}
 				}
@@ -276,8 +282,9 @@ func TestRefundRowIsProof(t *testing.T) {
 		w.s.rows, w.s.lose = true, 1
 		w.refund("e1", 500)
 		w.s.now += 300
-		w.want("e2", 500, "", 1, 500)
-		w.want("e3", 500, "", 2, 1000)
+		w.want("e2", 500, declineRefundNotSent, 1, 500)
+		w.want("e1", 500, "", 1, 500)
+		w.want("e2", 500, "", 2, 1000)
 	})
 	bothShapes(t, func(w *till) { // shown first as a row, later as an event: still one refund
 		w.s.rows, w.s.lose = true, 2
@@ -359,8 +366,8 @@ func TestOldOpenRecordCanEnd(t *testing.T) {
 	bothShapes(t, func(w *till) { // SumUp shows it
 		w.kv.put(refundsKey, []byte(old))
 		w.s.refunds["txn-1"] = []shopRefund{{500, sentUnix - 90*day, "REFUNDED"}}
-		w.want("e2", 500, "", 0, 500)
-		w.want("e3", 500, "", 1, 1000)
+		w.want("e2", 500, declineRefundNotSent, 0, 500)
+		w.want("e3", 300, "", 1, 800)
 	})
 }
 
@@ -640,9 +647,9 @@ func TestOpenBeside(t *testing.T) {
 	}
 }
 
-// The till stopped between the two saves of adopt: SumUp's refund is recorded
-// under e2, e1 still says "found". It is not given away a second time.
-func TestAdoptNeverUsesAnEventTwice(t *testing.T) {
+// v1.14.0 stopped between two saves: SumUp's refund is recorded under e2 and e1
+// still says "found". The till was told of it, so it does not block e3.
+func TestEventThatWasToldDoesNotBlock(t *testing.T) {
 	bothShapes(t, func(w *till) {
 		w.s.refunds["txn-1"] = []shopRefund{{500, sentUnix, "REFUNDED"}}
 		st := refundsOf(w.kv, w.links)
@@ -670,4 +677,22 @@ func TestBothOldListsAreRead(t *testing.T) {
 			t.Errorf("%v", got)
 		}
 	}
+}
+
+// The other refund starts, and loses its reply, after this one has looked for
+// open refunds and before it has stored its own record. Only the second look in
+// sendOnce can see it.
+func TestRefundStartedBetweenLookAndRecordIsSeen(t *testing.T) {
+	bothShapes(t, func(w *till) {
+		w.s.hideEvents, w.s.lose = true, 1
+		other := ""
+		w.s.onGet = func() { other = w.refund("e2", 500) }
+		w.want("e1", 500, declineRefundNotSent, 1, 500)
+		if other != declineRefundUnknown {
+			t.Errorf("legs=%v: the other refund: %q", w.legs, other)
+		}
+		if l := refundsOf(w.kv, w.links).load(); len(l) != 1 || l[0].ID != "e2" {
+			t.Errorf("legs=%v: only the refund that was sent stays on record: %+v", w.legs, l)
+		}
+	})
 }

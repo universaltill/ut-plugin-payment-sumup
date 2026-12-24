@@ -324,11 +324,15 @@ func approveOutcome(amount int64, currency string, out readerOutcome, withReceip
 }
 
 func decline(amount int64, currency, reason string) {
-	fields := declineFields(amount, currency, reason)
+	declineWith(amount, currency, reason, false)
+}
+
+func declineWith(amount int64, currency, reason string, notCharged bool) {
+	fields := declineFieldsWith(amount, currency, reason, notCharged)
 	if persistResult {
 		saveAuthorizeResult(pluginKV, fields, nil)
 	}
-	result := declineAnswer(amount, currency, reason)
+	result := declineAnswerWith(amount, currency, reason, notCharged)
 	logf("sumup: DECLINED %d %s (%s)", amount, currency, scrubRefs(reason))
 	_, _ = os.Stdout.Write(append(result, '\n'))
 	os.Exit(declinedExit)
@@ -489,7 +493,7 @@ func main() {
 		if out := goc.run(); out.approved {
 			approveOutcome(amount, currency, out, capsEnabled(setting))
 		} else {
-			decline(amount, currency, out.reason)
+			declineWith(amount, currency, out.reason, out.notCharged)
 		}
 		return
 	}
@@ -500,7 +504,7 @@ func main() {
 	if out := c.run(); out.approved {
 		approveOutcome(amount, currency, out, capsEnabled(setting))
 	} else {
-		decline(amount, currency, out.reason)
+		declineWith(amount, currency, out.reason, out.notCharged)
 	}
 }
 

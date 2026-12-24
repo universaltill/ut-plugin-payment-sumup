@@ -31,7 +31,8 @@ the receipt, Go polling until final, the till's own tip sent to Go, own texts fo
 1. **Money, live:** `settleRefund` / `provenRefund` (`src/refundproof.go`). A match needs one event, same amount,
    60 s before to 120 s after we sent it. A refund of the same amount made on the SumUp dashboard or another till
    in that window, while ours was lost AND not applied, would be taken for ours. A wrong till clock gives "unknown".
-   **A new refund of the same amount as an open one that SumUp shows is recorded, not sent.** So a second, really
+   **v1.14.0 only; changed in v1.14.1, see `2026-12-24-sumup-test-gaps-and-sandbox-plan.md`:** a new refund of the same
+   amount as an open one that SumUp shows is recorded, not sent. So a second, really
    wanted refund of the same amount must be started once more. The other choice would pay twice.
 2. SumUp's refund events are documented, not proven: the 2026-11-17 sandbox lookup did not show a refund on the
    transaction. Then a retry says `refund_outcome_unknown` more often than before: safe, but the shop must look at SumUp.
@@ -100,7 +101,9 @@ lost reply was then not full for SumUp and could pay twice (red: 2500 for 1250).
 (`TestWholeForTheTillIsNotWholeForSumUp`).
 
 The codes were checked against the source of till v0.45.0 and of universal-till PR 3128, not in a running till.
-35 mutations of the new rules were tried; each one fails a test. After the third review 41 more, with the same result.
+**Correction (2026-12-24, after the merge):** this record said that 76 mutations of the new rules each fail a test. That was
+wrong: they ran in an incomplete copy of the repo, where one unrelated test always failed, so every one looked "killed".
+See `2026-12-24-sumup-test-gaps-and-sandbox-plan.md` for the repeated check.
 
 ## Third independent review (2026-12-24, of 809678a) and till review
 
@@ -109,11 +112,13 @@ The codes were checked against the source of till v0.45.0 and of universal-till 
 | **Release blocker:** an open part refund ended after 24 hours when SumUp did not show it; a null or missing `refunded_amount` read as 0, a REFUND row was ignored (1000 paid for 500). The rule came from the second review's request | Rule removed. Nothing ends by time; a missing field is not known; a REFUND history row counts as a refund | `TestOpenPartNeverEndsByTime` (red: 1000 for 500 in 12 variants), `TestRefundRowIsProof`, `TestRefundRowsThatProveNothing` |
 | README step 4 and risk 9 were wrong after a refund in SumUp's app; downgrade not mentioned | Texts above | - |
 | A second real refund of the same amount shows success and sends nothing | Till v0.45.0 reads only the transaction reference of an approved refund, so no text can be shown: README. For the contract: the till sends the amount it has already booked as refunded on each payment | - |
-| Four mutations survived | Tests | `TestOpenBeside`, `TestAdoptNeverUsesAnEventTwice`, `TestPaymentRowIsNoRefund`, `TestBothOldListsAreRead` |
+| Four mutations survived | Tests | `TestOpenBeside`, `TestEventThatWasToldDoesNotBlock` (named `TestAdoptNeverUsesAnEventTwice` until v1.14.1), `TestPaymentRowIsNoRefund`, `TestBothOldListsAreRead` |
 | Till: Pay again with an open payment got codes that free the sale (found: SumUp Go without key, offline, or a refused resend, which also dropped the record; test mode switched on approved it) | Always `outcome_unknown` until settled | `src/payagain_test.go` |
 | Till: a blocked new refund was unknown, an endless loop of locked sales on v0.45.0 | `refund_not_sent` if that id was never sent | `TestBlockedNewRefundFreesTheSaleButNotTheOpenOne` |
 
 This replaces what the second review's table says about 24 hours (`TestOpenPartEndsOnlyWithProof` is gone).
+
+Step by step: `docs/sandbox-test-plan.md`.
 
 **To prove in the sandbox:** what a part refund looks like afterwards: `refunded_amount`, `events` and `transaction_events`
 of the payment, and the REFUND row in the history (its `transaction_code`, sign of the amount, status, time). If the row

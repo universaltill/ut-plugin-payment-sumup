@@ -134,37 +134,74 @@ func refundRows(api sumupAPI, merchantCode, code string) (rows []refundSeen, ok 
 	if code == "" {
 		return nil, false
 	}
-	path := "/v2.1/merchants/" + url.PathEscape(merchantCode) + "/transactions/history?limit=" + strconv.Itoa(historyLimit) + "&transaction_code=" + url.QueryEscape(code)
-	body, status, answered := api.call("GET", path, nil)
-	if !answered || status != 200 {
-		return nil, false
-	}
-	var h struct {
-		Items []struct {
-			ID        string          `json:"id"`
-			TxnID     string          `json:"transaction_id"`
-			Code      string          `json:"transaction_code"`
-			Type      string          `json:"type"`
-			Status    string          `json:"status"`
-			Amount    json.RawMessage `json:"amount"`
-			Timestamp string          `json:"timestamp"`
-		} `json:"items"`
-	}
-	if json.Unmarshal(body, &h) != nil || len(h.Items) >= historyLimit {
-		return nil, false
-	}
-	for _, i := range h.Items {
-		switch {
-		case i.Code != "" && i.Code != code:
-		case i.Code == "" || i.Type == "":
-			rows = append(rows, refundSeen{}) // could be a refund of this payment
-		case i.Type == "PAYMENT":
-			ok = true
-		case i.Type == "REFUND" && i.Status != "FAILED" && i.Status != "CANCELLED":
-			rows = append(rows, seenRefund(rowID(firstNonEmpty(i.ID, i.TxnID)), i.Amount, i.Timestamp, i.Status))
+	base := "/v2.1/merchants/" + url.PathEscape(merchantCode) + "/transactions/history"
+	path := base + "?limit=" + strconv.Itoa(historyLimit) + "&transaction_code=" + url.QueryEscape(code)
+	for page := 0; page < historyPages; page++ {
+		body, status, answered := api.call("GET", path, nil)
+		if !answered || status != 200 {
+			return nil, false
 		}
+		var h struct {
+			Items []struct {
+				ID        string          `json:"id"`
+				TxnID     string          `json:"transaction_id"`
+				Code      string          `json:"transaction_code"`
+				Type      string          `json:"type"`
+				Status    string          `json:"status"`
+				Amount    json.RawMessage `json:"amount"`
+				Timestamp string          `json:"timestamp"`
+			} `json:"items"`
+			Links []struct {
+				Rel  string `json:"rel"`
+				Href string `json:"href"`
+			} `json:"links"`
+		}
+		if json.Unmarshal(body, &h) != nil {
+			return nil, false
+		}
+		for _, i := range h.Items {
+			switch {
+			case i.Code != "" && i.Code != code:
+			case i.Code == "" || i.Type == "":
+				rows = append(rows, refundSeen{}) // could be a refund of this payment
+			case i.Type == "PAYMENT":
+				ok = true
+			case i.Type == "REFUND" && i.Status != "FAILED" && i.Status != "CANCELLED":
+				rows = append(rows, seenRefund(rowID(firstNonEmpty(i.ID, i.TxnID)), i.Amount, i.Timestamp, i.Status))
+			}
+		}
+		next := ""
+		for _, l := range h.Links {
+			if strings.EqualFold(l.Rel, "next") && l.Href != "" {
+				next = l.Href
+			}
+		}
+		switch {
+		case next == "" && len(h.Items) >= historyLimit:
+			return nil, false // a full page and no link: more rows may exist
+		case next == "":
+			return rows, ok
+		}
+		path = nextPage(base, next)
 	}
-	return rows, ok
+	return nil, false // more pages than we read: not known
+}
+
+// historyPages: pages of the history read at most (SumUp's default page is 10,
+// we ask for historyLimit; no maximum is documented).
+const historyPages = 5
+
+// nextPage turns the history's "next" link into a path. SumUp's docs show the
+// link but not its form (unverified, docs/sandbox-test-plan.md): a full URL,
+// a path, or only the query.
+func nextPage(base, href string) string {
+	if u, err := url.Parse(href); err == nil && (u.Scheme != "" || strings.HasPrefix(href, "/")) {
+		return u.RequestURI()
+	}
+	if i := strings.Index(href, "transactions/history"); i >= 0 { // relative to the merchant
+		return strings.TrimSuffix(base, "transactions/history") + href[i:]
+	}
+	return base + "?" + strings.TrimPrefix(href, "?")
 }
 
 // rowID is a stable negative number for the text id of a history row, so that
@@ -245,9 +282,12 @@ func settleRefund(api sumupAPI, merchantCode string, st refundStore, eventID, re
 		return 0, false
 	}
 	r := sendRefund(api, merchantCode, ref, amount)
-	if r.done || r.nothingLeft {
-		st.closeBeside(ref, eventID, amount, r.done)
+	if r.done {
+		st.voidBeside(ref, eventID)
 		return 0, true
+	}
+	if r.nothingLeft && st.alone(eventID, ref) {
+		return 0, true // with another refund of ours, it could be that one
 	}
 	// Lost again, or refused but not because the money is already back: that
 	// says nothing about the first request.
