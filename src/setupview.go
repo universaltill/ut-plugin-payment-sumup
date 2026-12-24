@@ -37,7 +37,7 @@ const (
 // setupNotices: each has payment_sumup.setup.notice.<code>.
 var setupNotices = []string{"not_approved", "not_configured", "no_merchant_code", "invalid_api_key", "pairing_code_invalid",
 	"pairing_code_not_found", "reader_not_pending", "invalid_name", "invalid_reader", "reader_not_found", "reader_offline",
-	"settings_unsupported", "invalid_passcode", "network_error", "not_permitted", "request_rejected", "failed",
+	"settings_unsupported", "unsupported_model", "unsupported_firmware", "reader_action_failed", "reader_action_timeout", "invalid_passcode", "network_error", "not_permitted", "request_rejected", "failed",
 	"paired", "renamed", "unpaired", "menu_lock_saved"}
 
 type uiEvent struct {
@@ -275,6 +275,7 @@ func (c *setupCtx) render() []byte {
 			approval(component{"type": "form", "action": "menu_lock", "submit": tKey("menu_lock.submit"), "fields": []component{
 				sel(), {"name": "enabled", "label": tKey("menu_lock.enabled"), "kind": "toggle"},
 				{"name": "passcode", "label": tKey("menu_lock.passcode"), "kind": "secret"}}}, "approve_menu_lock"),
+			component{"type": "text", "text": tKey("unpair_help")},
 			approval(component{"type": "form", "action": "unpair", "submit": tKey("unpair.submit"), "fields": []component{sel()}}, "approve_unpair"))
 	}
 	refresh := 0

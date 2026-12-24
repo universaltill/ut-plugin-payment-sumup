@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -92,6 +93,26 @@ func (f *fakeBlobs) put(name string, b []byte) error {
 	return nil
 }
 
+func (f *fakeBlobs) del(name string) error {
+	if f.deny {
+		return fmt.Errorf("blob: -2")
+	}
+	delete(f.m, name)
+	return nil
+}
+
+func (f *fakeBlobs) list() ([]string, error) {
+	if f.deny {
+		return nil, fmt.Errorf("blob: -2")
+	}
+	out := []string{}
+	for n := range f.m {
+		out = append(out, n)
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
 // refundAPI records SumUp refund calls. answers maps a transaction id to a
 // scripted HTTP status (default 201).
 type refundAPI struct {
@@ -100,6 +121,9 @@ type refundAPI struct {
 }
 
 func (r *refundAPI) call(method, path string, body []byte) ([]byte, int, bool) {
+	if method != "POST" {
+		return nil, 404, true // the look before a refund: SumUp answers
+	}
 	txn, _ := refundTxnFromPath(path)
 	r.calls = append(r.calls, txn)
 	if st, ok := r.answers[txn]; ok {
@@ -404,7 +428,7 @@ func TestP9_SplitTenderLegs(t *testing.T) {
 		t.Fatalf("400 -> %v dec=%q", api.refundedPIs(), dec)
 	}
 	api = &refundAPI{answers: map[string]int{"txn_1": 400}}
-	if _, dec := w.refund(api, eventPayload{Amount: 400, OriginalPayments: legs}); dec != "NOT_REFUNDABLE" || len(api.calls) != 1 {
+	if _, dec := w.refund(api, eventPayload{Amount: 400, OriginalPayments: legs}); dec != declineRefundDenied || len(api.calls) != 1 {
 		t.Fatalf("other error must decline without trying the next leg: dec=%q calls=%v", dec, api.calls)
 	}
 }

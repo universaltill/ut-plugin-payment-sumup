@@ -65,3 +65,16 @@ func declineFields(amount int64, currency, reason string) map[string]any {
 		"outcome": "declined", "decline_code": reason,
 	}
 }
+
+// demoSale answers an authorize in test mode. A real payment of this sale that
+// is still open stays open: test mode may have been switched on after it.
+func demoSale(kv kvStore, requestID string, amount int64) (authCode, declined string) {
+	if earlySaleCode(kv, requestID, "") != "" {
+		return "", "outcome_unknown"
+	}
+	ok, code := demoAuthorize(amount)
+	if ok {
+		return code, ""
+	}
+	return "", code
+}

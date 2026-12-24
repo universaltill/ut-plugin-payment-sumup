@@ -1,0 +1,104 @@
+package main
+
+// payment.sumup.status (ut-docs#6577, #6440): what happened to an authorize
+// whose outcome the till does not know. Built against the PROPOSED contract
+// text (ut-docs PR 8775, reference/payment-provider-contract.md, section A);
+// no released till calls it yet and an older one ignores the hook. Read only:
+// it never stops, starts or refunds anything and never changes the attempt
+// record. Whatever SumUp does not prove is "pending". While the authorize runs
+// the till also asks every 3 s (4 s limit) and shows "progress" to the cashier.
+
+import (
+	"encoding/json"
+	"strings"
+)
+
+// statusHookFromSettings returns the answer, or false while the capabilities
+// preview is off (non-zero exit: the till then knows nothing, as today).
+func statusHookFromSettings(get func(string) string, mk apiMaker, kv kvStore, clk clock, p eventPayload) ([]byte, bool) {
+	if !capsEnabled(get) {
+		return nil, false
+	}
+	m := map[string]any{"outcome": "pending"}
+	key, merchant := strings.TrimSpace(get("sumup_api_key")), strings.TrimSpace(get("sumup_merchant_code"))
+	rec, found := findAttempt(kv, strings.TrimSpace(p.AuthorizeRequestID))
+	// SumUp has no holds, so capture and release are never ours. Without a
+	// record we do not know what to ask for: that is not "not_found".
+	if found && (p.Kind == "" || p.Kind == "authorize") {
+		if rec.Ref == "" {
+			m["outcome"] = "declined" // refused, or ended without a payment
+		} else if key != "" && merchant != "" {
+			c := &readerCharger{api: mk(key, merchant), clk: clk, kv: kv, merchantCode: merchant,
+				readerID: rec.Reader, start: clk.now(), caps: true, readOnly: true}
+			m = c.statusOf(rec, p)
+		}
+	}
+	b, _ := json.Marshal(m)
+	return b, true
+}
+
+func (c *readerCharger) statusOf(rec attemptEntry, p eventPayload) map[string]any {
+	pending := map[string]any{"outcome": "pending"}
+	asked := p.Amount
+	t, ok := c.lookup(rec.Ref)
+	if ok && t == nil && rec.Reader != "" {
+		t = c.checkoutEnd(&rec)
+	}
+	switch {
+	case !ok || t == nil:
+		if w := c.progress(rec); w != "" {
+			pending["progress"] = w
+		}
+		return pending
+	case t.Status == "CANCELLED":
+		return map[string]any{"outcome": "cancelled"}
+	case t.Status == "FAILED":
+		return map[string]any{"outcome": "declined"}
+	case t.Status != "SUCCESSFUL":
+		pending["progress"] = "on_machine" // the card is being read
+		if cancelAsked(c.kv, rec.ID) {
+			pending["progress"] = "cancelling"
+		}
+		return pending
+	}
+	// The amount the till asked for must match. SumUp's amount includes every
+	// tip; the till's own tip is part of what it asked for, and only a Go
+	// payment was told about it. The rest was added on the reader.
+	total, okAmount := knownMinor(t.Amount)
+	told := int64(0)
+	if strings.HasPrefix(rec.Ref, goPrefix) {
+		told = p.Tip
+	}
+	tip := total - asked
+	if !okAmount || t.ID == "" || asked <= 0 || tip < 0 || tip > 0 && tip != parseTipAmountMinor(t.TipAmount)-told {
+		return pending
+	}
+	m := map[string]any{"outcome": "approved", "amount": asked, "transaction_ref": t.ID, "tip_amount": tip}
+	if r := receiptText(t); r != "" {
+		m["receipt_text"] = r
+	}
+	return m
+}
+
+// progress says where an open Solo payment is, for the waiting panel; "" when
+// SumUp does not tell (a Go reader has no state).
+func (c *readerCharger) progress(rec attemptEntry) string {
+	switch {
+	case cancelAsked(c.kv, rec.ID):
+		return "cancelling"
+	case strings.HasPrefix(rec.Ref, foreignPrefix):
+		return "not_on_machine" // SumUp has not confirmed the start
+	case strings.HasPrefix(rec.Ref, goPrefix) || rec.Reader == "":
+		return ""
+	}
+	status, state, code, ok := readerStatus(c.api, c.merchantCode, c.readerID)
+	switch {
+	case !ok || code != 200 || status == "":
+		return ""
+	case status != "ONLINE" || state == "IDLE" || state == "UPDATING_FIRMWARE":
+		return "not_on_machine"
+	case state == "SELECTING_TIP" || strings.HasPrefix(state, "WAITING_FOR_"):
+		return "on_machine"
+	}
+	return ""
+}

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 )
 
 // kvStore is plugin storage. put reports the host's refusal (for example -4
@@ -23,6 +24,23 @@ type kvStore interface {
 type blobStore interface {
 	get(name string) (data []byte, found bool, err error)
 	put(name string, b []byte) error
+	del(name string) error // no error when there is no such blob
+	list() ([]string, error)
+}
+
+// blobNames reads the host's blob_list answer: [{"name":...,"size":N},...].
+func blobNames(raw []byte) ([]string, error) {
+	var l []struct {
+		Name string `json:"name"`
+	}
+	if err := json.Unmarshal(raw, &l); err != nil {
+		return nil, fmt.Errorf("blob_list: %v", err)
+	}
+	out := make([]string, len(l))
+	for i, e := range l {
+		out[i] = e.Name
+	}
+	return out, nil
 }
 
 // logHook is set by main.go to the host's log_write; tests capture it.
@@ -59,33 +77,47 @@ func readGrow(call func(dst []byte) int32) (string, int32) {
 
 // overflowKV is the plugin's storage with a fallback: a till already at the
 // host's 1,024-key cap cannot create ANY new key, so a write the storage
-// refuses goes to the blob "kv-<key>" and reads look there when storage has
-// nothing. It only ever carries the few fixed keys (last_txn, attempts).
+// refuses goes to the blob "kv2-<key>". That file, when it is there, is the
+// newest value: it is read first and removed by the next write that storage
+// takes. "kv-<key>" is the file of v1.13.0 and older, which was only read when
+// storage had nothing. It only carries the few fixed keys (last_txn, attempts).
 type overflowKV struct {
 	raw   kvStore
 	blobs blobStore
 }
 
-func (o overflowKV) get(k string) string {
-	if v := o.raw.get(k); v != "" {
-		return v
-	}
+func (o overflowKV) file(name string) string {
 	if o.blobs == nil {
 		return ""
 	}
-	b, found, err := o.blobs.get("kv-" + k)
+	b, found, err := o.blobs.get(name)
 	if err != nil || !found {
 		return ""
 	}
 	return string(b)
 }
 
+func (o overflowKV) get(k string) string {
+	return firstNonEmpty(o.file("kv2-"+k), o.raw.get(k), o.file("kv-"+k))
+}
+
+// versions: every stored value of k (v1.13.0 could leave an older one beside
+// the newest).
+func (o overflowKV) versions(k string) []string {
+	return []string{o.file("kv2-" + k), o.raw.get(k), o.file("kv-" + k)}
+}
+
 func (o overflowKV) put(k string, v []byte) error {
 	err := o.raw.put(k, v)
-	if err == nil || o.blobs == nil {
+	if o.blobs == nil {
 		return err
 	}
-	if berr := o.blobs.put("kv-"+k, v); berr != nil {
+	if err == nil {
+		if o.file("kv2-"+k) == "" || o.blobs.del("kv2-"+k) == nil {
+			return nil
+		}
+	}
+	if berr := o.blobs.put("kv2-"+k, v); berr != nil {
 		return fmt.Errorf("storage: %v; blob: %v", err, berr)
 	}
 	return nil
@@ -115,16 +147,29 @@ type eventPayload struct {
 	TransactionRef     string        `json:"transaction_ref"`
 	ReaderID           string        `json:"reader_id"`   // ut-docs#6566: per-call reader (authorize)
 	ReaderKind         string        `json:"reader_kind"` // display only
-	Op                 string        `json:"op"`          // payment.sumup.readers: "state"
-	Readers            []string      `json:"readers"`     // payment.sumup.readers: refs to check
+	Tip                int64         `json:"tip"`         // the till's own tip, already part of amount
+	WaitSeconds        float64       `json:"authorize_wait_seconds"`
+	Kind               string        `json:"kind"`    // payment.sumup.status: authorize, capture or release
+	Op                 string        `json:"op"`      // payment.sumup.readers: "state"
+	Readers            []string      `json:"readers"` // payment.sumup.readers: refs to check
 	OriginalPayments   []origPayment `json:"original_payments"`
 	EventID            string        `json:"-"` // set from the event envelope
+	Now                int64         `json:"-"` // unix seconds at the plugin's start (refunds)
 }
 
 type event struct {
 	ID      string       `json:"id"`
 	Type    string       `json:"type"`
 	Payload eventPayload `json:"payload"`
+}
+
+// wait is how long the till lets this authorize call run; 0 = not sent (a till
+// older than v0.45.1 stops it after 30 s).
+func (p eventPayload) wait() time.Duration {
+	if p.WaitSeconds < 1 {
+		return 0
+	}
+	return time.Duration(min(p.WaitSeconds, maxDeclaredWait.Seconds())) * time.Second
 }
 
 func parseEvent(raw []byte) event {

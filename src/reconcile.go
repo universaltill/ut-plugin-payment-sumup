@@ -65,8 +65,16 @@ func decimalToMinor(s string) (int64, bool) {
 	return n, true
 }
 
+// knownMinor reads an amount like rawMinor, but absent or null is not known.
+func knownMinor(raw json.RawMessage) (int64, bool) {
+	if t := strings.TrimSpace(string(raw)); t == "" || t == "null" {
+		return 0, false
+	}
+	return rawMinor(raw)
+}
+
 // rawMinor reads an amount field that may be a JSON number or a quoted
-// decimal. Absent/null = 0, ok. Reading the raw text keeps 19.99 exact.
+// decimal. Absent/null = 0, ok: only for a field that may be left out (fee, tip). Reading the raw text keeps 19.99 exact.
 func rawMinor(raw json.RawMessage) (int64, bool) {
 	t := strings.TrimSpace(string(raw))
 	if t == "" || t == "null" {
@@ -309,7 +317,7 @@ func buildReconcile(payouts []payoutRecord, history []historyEntry) reconcileRes
 	var order []string
 	for _, p := range payouts {
 		ref := firstNonEmpty(p.Reference, p.ID)
-		gross, ok1 := rawMinor(p.Amount)
+		gross, ok1 := knownMinor(p.Amount)
 		fee, ok2 := rawMinor(p.Fee)
 		if !ok1 || !ok2 {
 			res.CannotMatch = append(res.CannotMatch, cannotMatch{p.ID, p.TransactionCode, ref, "bad_amount"})

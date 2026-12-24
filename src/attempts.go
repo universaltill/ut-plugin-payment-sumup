@@ -19,6 +19,10 @@ type attemptEntry struct {
 	Ref string `json:"ref"`           // provider reference (PaymentIntent / client_transaction_id)
 	Seq int    `json:"seq,omitempty"` // provider-side attempt counter for this id
 	At  int64  `json:"at,omitempty"`  // unix seconds the provider request started
+	// Only with the capabilities preview on (readerwait.go):
+	Checkout string `json:"co,omitempty"`  // SumUp checkout_id
+	Reader   string `json:"rd,omitempty"`  // the reader it was started on
+	Ended    int64  `json:"end,omitempty"` // unix seconds we first saw it over without a transaction
 }
 
 func loadAttempts(kv kvStore) []attemptEntry {

@@ -32,7 +32,7 @@ func TestGoCheckoutApprovesOnlyAfterTheTransactionReadsBackSuccessful(t *testing
 	if !out.approved || out.authCode != "uuid-go-1" {
 		t.Fatalf("%+v", out)
 	}
-	req := f.reqs[0]
+	req := f.reqs[1] // after the look whether SumUp answers
 	if req.Method != "POST" || req.Path != "/v0/merchants/"+fMerchant+"/readers/"+c.readerID+"/go-checkout" {
 		t.Fatalf("%+v", req)
 	}
@@ -51,7 +51,7 @@ func TestGoCheckoutOKButTransactionNotSuccessfulIsNotApproved(t *testing.T) {
 	f.goBody = `{"data":{"transaction_code":"TGO2"}}`
 	f.txns["u2"] = &fTxn{ID: "u2", Code: "TGO2", Status: "FAILED", Amount: 1250}
 	c, _ := goCharger(f, memKV{}, "req-2")
-	if out := c.run(); out.approved || out.reason != "failed" {
+	if out := c.run(); out.approved || out.reason != "payment_failed" {
 		t.Fatalf("%+v", out)
 	}
 	// A 200 whose transaction cannot be read back is unknown, never approved, never declined.

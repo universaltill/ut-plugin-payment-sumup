@@ -244,7 +244,7 @@ func TestContractCheckoutBodyShape(t *testing.T) {
 	if !out.approved {
 		t.Fatalf("want approved, got %+v", out)
 	}
-	first := s.requests[0]
+	first := s.requests[1] // after the look whether SumUp answers
 	if first.method != "POST" || first.path != "/v0.1/merchants/MTESTMERCH/readers/rdr_TEST/checkout" {
 		t.Fatalf("first request = %s %s", first.method, first.path)
 	}
@@ -419,7 +419,7 @@ func TestContractRefundOfUnknownTransactionDeclines(t *testing.T) {
 	_, _, _, mk := contractWorld(t)
 	c := mk("att:0:ab")
 	done, tooLarge, reason := refundOne(c.api, cMerchant, "TNOPE", 100)
-	if done || tooLarge || reason != "NOT_FOUND" {
-		t.Fatalf("got %v %v %q, want declined NOT_FOUND", done, tooLarge, reason)
+	if done || tooLarge || reason != declineRefundDenied {
+		t.Fatalf("got %v %v %q, want refund_denied", done, tooLarge, reason)
 	}
 }

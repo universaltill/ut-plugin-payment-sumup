@@ -114,18 +114,75 @@ Refunding a SumUp sale on the till refunds the original transaction
 automatically (`POST /v1.0/merchants/{code}/payments/{id}/refunds`, body `{"amount": <integer minor units>}`, v1.11.0), looked up by the
 transaction id of the original sale (see "Finding the original transaction"
 below). It needs the `sumup_merchant_code` setting: without it a real refund
-declines `no_merchant_code` (nothing is sent, and the retired legacy path is
-never used as a fallback). A refund whose reference is
+declines `no_merchant_code` (nothing is sent, and the old path is never used
+as an automatic fallback). A refund whose reference is
 not a `demo-` one always goes to SumUp, whatever the reader setting; a `demo-`
 reference (a test-mode sale) is approved with nothing to send back. SumUp's
-refund call has no idempotency key, so a refund sent for an event id is
-recorded (last 8): a repeat is answered from it, and a retry after a lost
-reply goes to the same transaction only and, if it was a partial refund,
-declines `refund_outcome_unknown` (check the SumUp dashboard) instead of
-risking paying twice (v1.6.0, ut-docs#6598). If that record cannot be
-written, nothing is sent to SumUp and the refund declines
-`refund_storage_error` (`refund_partial` when an earlier leg of a split refund
-already went through); retry it once storage works (v1.9.2, ut-docs#6650).
+refund call has no idempotency key, so each refund has its own file on the till,
+written and read back before SumUp is asked (v1.14.0; before, a list of the last
+8, still read). A repeat of a finished refund is answered from it. If the file
+cannot be written, nothing is sent: `refund_not_sent`.
+
+**What the till is told (v1.14.0, ut-docs#8554).** SumUp's own code only goes to
+the plugin's log.
+
+| Code | Meaning |
+|---|---|
+| `refund_denied` | SumUp refused it (a definite 4xx) |
+| `refund_not_sent` | Certain: no refund request left the till. The plugin first reads the payment; without an answer (offline) it sends nothing. Also: another refund on this payment is still open, see below |
+| `refund_outcome_unknown` | Every doubt: no reply, 5xx, 3xx, 408, or an earlier try of this refund that is still open |
+| `refund_partial` | A split refund: one part went back, a later one did not |
+
+**A refund without an answer.** The next try reads the payment at SumUp first: its
+refund events and its rows in the transaction history (in the sandbox a refund
+was a row of its own).
+
+- The same refund again: one refund of this amount at that moment means that it
+  went through. A refund of the whole payment is sent again, because SumUp refuses
+  more than what is left. A part refund is **never** sent again, however long ago
+  it was: SumUp not showing it proves nothing. It stays `refund_outcome_unknown`.
+- A new refund on the same payment: if SumUp shows the first one with another
+  amount, the first one is closed and the new one is sent. If SumUp shows nothing,
+  or a pending refund, nothing is sent: `refund_not_sent`. The sale stays usable and
+  cash is possible, but **look at SumUp before you pay cash**: the first refund may
+  have gone through. The first refund itself stays unknown. Only a refund of the
+  whole payment may still be tried when SumUp shows nothing pending.
+
+**The same amount a second time: the till says "refunded", but no money moves.** If
+SumUp shows an open refund and the new one has the same amount, the new one is
+recorded as that refund and nothing is sent. This keeps the shop from paying
+twice. If the customer really is due the same amount again, refund it once more.
+Till v0.45.0 has no place to show this: it reads only the transaction reference
+from an approved refund.
+
+**The way out for the shop, till v0.45.0.** While a refund is unknown the sale
+takes no other refund, cash neither.
+
+1. Open the refund screen of the sale and repeat the same refund (online).
+2. Still unknown: look at the payment in the SumUp app or dashboard.
+3. Restart the till. The refund is then listed under Settings > Payments >
+   Payments needing attention. A manager chooses "Mark as handled" (PIN).
+4. The money did not go back: refund it in cash. A card refund of a part stays
+   blocked on this payment; one of the whole payment may still work.
+   The money did go back: do not pay again. A card refund of the same amount only
+   records it, once SumUp shows the first one to the plugin.
+
+**Do not refund in SumUp's own app instead.** The plugin does not record that refund
+and the till does not know it. SumUp then refuses a refund of the whole
+payment, and an open part refund stays blocked, so on the till only cash is left.
+
+**Do not go back to an older plugin version while a refund is open.** v1.13.0 and older
+do not read the new record and could send the refund a second time.
+
+A till with universal-till PR 3128 lists an unknown refund at once, without a restart.
+
+**A sale while the shop is offline.** The plugin asks for the reader's status before
+it starts a payment. No answer: nothing was sent, `network_error`, the basket is
+free and cash works. If the connection drops with the start request itself, the
+card may have been charged: `outcome_unknown`, the basket is locked, and Pay again
+once online settles it. Until the earlier payment is found, Pay again stays
+`outcome_unknown` whatever else is wrong (reader, key, currency, connection, test
+mode switched on). If it never settles, check SumUp and clear the basket.
 
 **Reader start refusals (v1.10.0, ut-docs#6961).** When SumUp refuses to start a
 reader checkout, the sale declines with a specific code the till shows in
@@ -142,13 +199,12 @@ order, and never chooses a transaction itself. Nothing is sent unless the whole
 allocation is valid: a missing or non-positive amount, an amount above the
 leg's amount plus tip, a total that differs from the refund, or a missing
 reference declines `invalid_refund_amount` / `unknown_original_payment`; more
-than 16 legs declines `too_many_original_payments`. If a later leg fails after
+than 16 legs declines `too_many_original_payments`. If a later leg is refused after
 an earlier one was refunded, the answer is `refund_partial` (money has already
 moved; nothing is rolled back). Repeating the same refund finishes only the
-legs not yet done, from the same `refunds` record (still one entry per event
-id, last 8, now with a per-leg state). A leg whose reply was lost is resent
-only if it is a full refund of that leg; a partial one declines
-`refund_outcome_unknown`. Without `refund_amount` the single-transaction
+legs not yet done, from the same record (it holds the state of each leg). A leg
+whose reply was lost follows the rules above. After one leg went through, a
+repeat that stops early (no key, no merchant code) is `refund_outcome_unknown`. Without `refund_amount` the single-transaction
 behaviour above is unchanged, and records written by v1.6.0 are still read.
 Downgrading to v1.6.0 after a split refund is not supported. Until the till
 shows these codes, it shows its generic "declined" text for them. Tested
@@ -197,26 +253,50 @@ on `original_payments[]` is accepted and ignored: a removed or offline reader
 never blocks a refund. Amounts to the reader checkout stay integer minor
 units; reader ids are logged masked at most.
 
-## Capabilities preview (v1.13.0, off by default, UNVERIFIED)
+## Capabilities preview (off by default, UNVERIFIED)
 
 Built and tested only against a fake SumUp made from SumUp's published API
 docs, never against a real SumUp account, so all of it is switched off. The
-hidden setting `sumup_capabilities_preview` (default `false`; set to `true`) turns it on for one
-shop; while it is off the plugin behaves exactly as v1.12.0.
+hidden setting `sumup_capabilities_preview` (default `false`; set to `true`)
+turns it on for one shop. While it is off, a card payment runs as in v1.12.0.
 
+With it on (v1.14.0):
+
+- **Time to pay**: the plugin follows the payment as long as the till allows
+  (`authorize_wait_seconds`, Universal Till 0.45.1 or later, 2 to 4 minutes by
+  the shop's own setting). An older till allows 30 seconds: the customer then
+  has about 18 seconds, as before.
+  Of the till's longer waits the customer gets at least 2 minutes; the last
+  70 seconds go to finding out how a stopped payment ended.
+- **Cancel on the till** (hook `payment.sumup.cancel`) stops the Solo reader,
+  also when it is pressed before the plugin has started.
+  The sale ends `cancelled` only when SumUp confirms it; a customer who had
+  already paid is still approved.
+- **A definite end**: the plugin reads "Get a Reader Checkout", so a payment
+  nobody finished is `reader_timeout` and a failed one `payment_failed`. SumUp
+  can show a transaction 40 seconds late (sandbox, 2026-11-17), so an end
+  without one is believed only after 60 seconds, counted across taps on Pay.
+  Without that proof it stays `outcome_unknown`, and the next tap on Pay
+  settles it first and never starts a second payment by itself.
+- **Outcome lookup** (hook `payment.sumup.status`): what SumUp knows about a
+  payment whose outcome the till does not know. Built against the proposed
+  contract text of ut-docs#6577; no released till calls it yet.
 - **Tip screen**: `sumup_tip_percents` (three percentages) and
-  `sumup_tip_timeout` ask the reader for a tip screen on each checkout. Not
-  usable yet: SumUp's shortest tip screen is 30 seconds, but the plugin
-  stops the reader after about 18 seconds to stay inside the till's
-  30-second payment window. This needs a change in the till first.
-- **SumUp Go**: `sumup_reader_kind` = go (or the till's `reader_kind`) uses
-  the Go checkout.
-- **Receipt card block**: hook `payment.sumup.receipt` returns scheme, last
-  four digits, authorisation code, entry mode, verification and receipt
-  number.
+  `sumup_tip_timeout` (30 to 120 seconds). It is left out when the till does
+  not wait long enough for it.
+- **Card lines on the receipt**: scheme, last four digits, how the card was
+  read, authorisation code and SumUp's transaction code, sent as
+  `receipt_text` (printed by Universal Till 0.45.0 or later). SumUp's API
+  gives no AID. The hook `payment.sumup.receipt` stays available.
+- **SumUp Go**: `sumup_reader_kind` = go. SumUp only accepts the request at
+  first, so the plugin looks at the transaction every 2 seconds until it is
+  final. SumUp documents no way to stop a Go payment: no Cancel, and an
+  unfinished one is `outcome_unknown`.
 - **Reader setup card** (pair, rename, unpair, menu lock, each behind the
-  manager PIN) and the readers hook's op `list`: in the code, but the card is
-  not declared in the manifest yet (it needs Universal Till 0.43.0 or later).
+  manager PIN) and the readers hook's op `list`. The card is not in the
+  released manifest: tills older than 0.43.0 would refuse the whole update.
+  `scripts/dev-bundle.sh` builds a debug bundle with it
+  (`setup-manifest.json`).
 
 ## What's still manual
 
@@ -332,9 +412,10 @@ any live tip amount on a receipt as unconfirmed.
   any 2xx (201) is success. **Not yet sandbox-verified** (owner-run, API only,
   no reader): a full and a partial refund read back from the history, and
   whether `{id}` is our stored `transaction_ref` (the transaction `id`) or its
-  `transaction_code`. Until then a 404 declines `refund_failed`; the plugin
+  `transaction_code`. Until then a 404 declines `refund_denied`; the plugin
   never retries on the legacy path (it could refund twice). Earlier versions
-  sent `POST /v0.1/me/refund/{txn_id}` with a major-unit decimal (answered 204
+  sent `POST /v0.1/me/refund/{txn_id}`, which the hidden setting
+  `sumup_refund_legacy_api` = `true` still chooses by hand, with a major-unit decimal (answered 204
   in the sandbox 2026-11-17, full refund only); SumUp dropped it from its spec
   in April 2026. A refund shows as a separate history entry; the original keeps
   `SUCCESSFUL`, so refund state is read from the history. `src/refund_units_test.go`

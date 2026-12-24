@@ -8,6 +8,7 @@ package main
 
 import (
 	"math"
+	"slices"
 	"strings"
 )
 
@@ -85,9 +86,10 @@ func sameLegs(rec []legRecord, plan []refundLeg) bool {
 // refundLegs refunds each planned leg exactly once per event id. The record
 // (refunds, one entry per event id) keeps each leg's state: "" not sent,
 // "sending" (call made, reply not seen) or "done". Returns the first leg's
-// reference on success. Any failure stops at that leg; if an earlier leg is
-// done the decline is refund_partial (money already moved, never rolled back).
-func refundLegs(api sumupAPI, merchantCode string, kv kvStore, p eventPayload) (txnID, decline string) {
+// reference on success. Any failure stops at that leg. A leg without a definite
+// answer is refund_outcome_unknown; after a definite refusal with an earlier
+// leg done it is refund_partial (money already moved, never rolled back).
+func refundLegs(api sumupAPI, merchantCode string, st refundStore, p eventPayload) (txnID, decline string) {
 	legs, dec := planLegs(p)
 	if dec != "" {
 		return "", dec
@@ -104,7 +106,7 @@ func refundLegs(api sumupAPI, merchantCode string, kv kvStore, p eventPayload) (
 	if api == nil {
 		return "", "no_api_key"
 	}
-	if strings.TrimSpace(merchantCode) == "" {
+	if merchantCode == "" {
 		return "", declineNoMerchantCode
 	}
 
@@ -112,90 +114,95 @@ func refundLegs(api sumupAPI, merchantCode string, kv kvStore, p eventPayload) (
 	for i, l := range legs {
 		rec.Legs[i] = legRecord{Ref: l.Ref, Amount: l.Amount}
 	}
-	if p.EventID != "" {
-		for _, old := range loadRefundRecords(kv) {
-			if old.ID != p.EventID {
-				continue
-			}
-			if len(old.Legs) == 0 { // written by v1.6.0: one whole-amount refund on one leg
-				if old.State == "done" {
-					return old.Ref, ""
-				}
-				return "", declineRefundUnknown
-			}
-			if !sameLegs(old.Legs, legs) {
-				return "", declineRefundUnknown
-			}
-			rec = old
-		}
+	old, found, err := st.byID(p.EventID)
+	switch {
+	case err != nil:
+		return "", declineRefundUnknown
+	case !found:
+	case len(old.Legs) == 0 && old.State == refundDone: // one whole-amount refund on one leg (v1.6.0)
+		return old.Ref, ""
+	case !sameLegs(old.Legs, legs):
+		return "", declineRefundUnknown
+	default:
+		rec = old
 	}
 	save := func() error {
 		if p.EventID == "" {
 			return nil
 		}
-		anyOpen := false
-		for _, l := range rec.Legs {
-			if l.State != "" {
-				anyOpen = true
-			}
+		if !rec.started() {
+			return st.save(refundRecord{ID: p.EventID}) // nothing sent: forget it
 		}
-		if !anyOpen {
-			return saveRefundRecord(kv, refundRecord{ID: p.EventID}) // nothing sent: forget it
-		}
-		return saveRefundRecord(kv, rec)
+		return st.save(rec)
 	}
-	doneBefore := func(upTo int) bool {
-		for _, l := range rec.Legs[:upTo] {
-			if l.State == "done" {
-				return true
-			}
+	set := func(i int, state string, ev int64) error {
+		l := &rec.Legs[i]
+		l.State, l.Ev = state, ev
+		if state == refundSending {
+			l.At = p.Now
 		}
-		return false
+		return save()
 	}
 
+	// 1. Legs of an earlier try.
 	for i, l := range legs {
-		st := rec.Legs[i].State
-		switch {
-		case st == "done":
-			continue
-		case strings.HasPrefix(l.Ref, demoRefPrefix):
-			rec.Legs[i].State = "done" // test-mode leg: nothing to send
-			continue
-		case st == "sending" && !l.Full:
-			// A partial refund cannot be told apart from a second one.
-			logf("sumup: refund leg %s (%d) outcome unknown", maskRef(l.Ref), l.Amount)
-			save()
-			return "", declineRefundUnknown
-		}
-		resend := st == "sending"
-		rec.Legs[i].State = "sending"
-		if err := save(); err != nil {
-			// Fail closed (ut-docs#6650): no record, no call.
-			rec.Legs[i].State = st
-			if doneBefore(i) {
-				return "", declineRefundPartial
+		switch rec.Legs[i].State {
+		case "", refundDone:
+			if strings.HasPrefix(l.Ref, demoRefPrefix) {
+				rec.Legs[i].State = refundDone // test-mode leg: nothing to send
 			}
-			return "", declineRefundStorage
+		case refundFound:
+			set(i, refundDone, rec.Legs[i].Ev)
+		case refundSending:
+			ev, done := settleRefund(api, merchantCode, st, p.EventID, l.Ref, l.Amount, rec.Legs[i].At, l.Full)
+			if !done {
+				logf("sumup: refund leg %s (%d) outcome unknown", maskRef(l.Ref), l.Amount)
+				return "", declineRefundUnknown // the record stays: a later retry looks again
+			}
+			set(i, refundDone, ev)
+			logf("sumup: REFUNDED %d on %s", l.Amount, maskRef(l.Ref))
+		default:
+			return "", declineRefundUnknown // settled under another refund id
 		}
-		done, tooLarge, reason := refundOne(api, merchantCode, l.Ref, l.Amount)
-		if done || (resend && tooLarge) { // resend: SumUp says nothing left = ours
-			rec.Legs[i].State = "done"
-			save()
+	}
+
+	// 2. Other refunds of these payments, before the first call.
+	beside := make([]map[string]bool, len(legs))
+	for i, l := range legs {
+		if rec.Legs[i].State != "" {
+			continue
+		}
+		blocked := false
+		if beside[i], blocked = st.settleOthers(api, merchantCode, p.EventID, l.Ref, l.Amount, l.Full); blocked {
+			logf("sumup: an earlier refund on %s has no answer yet; nothing more is sent", maskRef(l.Ref))
+			return "", declineRefundNotSent
+		}
+	}
+
+	// 3. Send what is left.
+	for i, l := range legs {
+		if rec.Legs[i].State != "" {
+			continue
+		}
+		took, err := st.adopt(p.EventID, l.Ref, l.Amount, func(ev int64) error { return set(i, refundDone, ev) })
+		if err != nil {
+			return "", declineRefundNotSent
+		}
+		if took {
+			continue
+		}
+		done, _, reason := st.sendOnce(api, merchantCode, p.EventID, l.Ref, l.Amount, beside[i], func(state string) error { return set(i, state, 0) })
+		if done {
 			logf("sumup: REFUNDED %d on %s", l.Amount, maskRef(l.Ref))
 			continue
 		}
-		if reason != "network_error" {
-			rec.Legs[i].State = "" // definite refusal: nothing sent
-		}
-		rec.State = "legs"
-		save()
-		logf("sumup: refund leg %s (%d) failed: %s", maskRef(l.Ref), l.Amount, scrubRefs(reason))
-		if doneBefore(len(legs)) {
+		logf("sumup: refund leg %s (%d) failed: %s", maskRef(l.Ref), l.Amount, reason)
+		if reason != declineRefundUnknown && slices.ContainsFunc(rec.Legs, func(l legRecord) bool { return l.State == refundDone }) {
 			return "", declineRefundPartial
 		}
 		return "", reason
 	}
-	rec.State = "done"
+	rec.State = refundDone
 	save()
 	return legs[0].Ref, ""
 }

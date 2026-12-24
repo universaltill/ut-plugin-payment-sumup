@@ -53,6 +53,15 @@ type fakeSumUp struct {
 	checkoutBodies [][]byte      // every checkout request body received
 	startStatus    int           // non-zero: the checkout is taken but answered with this status (e.g. 500)
 	onCheckout     func()        // called when a checkout request arrives, before the reply
+	getCheckouts   int           // reads of GET .../checkout/{id}
+	getCheckoutBad bool          // that read answers 404
+	declineAt      time.Duration // the card is refused at this time: FAILED transaction
+	expireAt       time.Duration // SumUp ends the checkout by itself, no transaction
+	onCall         func(method, path string)
+	checkoutSays   string // GET checkout status once the reader is done, whatever happened to the payment
+	payStatus      string // GET checkout payment_status; "" = the same as status, "null" = null
+	down           bool   // no connection to SumUp at all
+	posts          int
 }
 
 type fakeCheckout struct {
@@ -61,6 +70,8 @@ type fakeCheckout struct {
 	tapped    time.Time
 	status    string // "" (no transaction), PENDING, SUCCESSFUL, FAILED
 	foreignID string // affiliate.foreign_transaction_id of the request
+	ended     string // GET checkout status once it ended without a transaction
+	reader    string // reader path segment it was started on
 }
 
 func newFakeSumUp(clk *fakeClock) *fakeSumUp {
@@ -69,6 +80,12 @@ func newFakeSumUp(clk *fakeClock) *fakeSumUp {
 
 func (f *fakeSumUp) advance() {
 	for _, c := range f.checkouts {
+		if c.waiting && f.declineAt > 0 && !f.clk.t.Before(f.start.Add(f.declineAt)) {
+			c.status, c.tapped, c.waiting = "FAILED", f.start.Add(f.declineAt), false
+		}
+		if c.waiting && f.expireAt > 0 && !f.clk.t.Before(f.start.Add(f.expireAt)) {
+			c.ended, c.waiting = "failed", false
+		}
 		if c.waiting && c.status == "" && f.tapAt > 0 && !f.clk.t.Before(f.start.Add(f.tapAt)) {
 			c.status, c.tapped, c.waiting = "PENDING", f.start.Add(f.tapAt), false
 		}
@@ -92,7 +109,44 @@ func (f *fakeSumUp) charged() int {
 func (f *fakeSumUp) call(method, path string, body []byte) ([]byte, int, bool) {
 	f.clk.sleep(f.latency)
 	f.advance()
+	if f.onCall != nil {
+		f.onCall(method, path)
+	}
+	if method == "POST" {
+		f.posts++
+	}
+	if f.down {
+		return nil, 0, false
+	}
 	switch {
+	case method == "GET" && strings.Contains(path, "/checkout/"):
+		// developer.sumup.com/api/readers/get-checkout (read 2026-12-24).
+		f.getCheckouts++
+		for _, c := range f.checkouts {
+			if !f.getCheckoutBad && strings.HasSuffix(path, "/readers/"+c.reader+"/checkout/co-"+c.clientTxn) {
+				st := "pending"
+				switch {
+				case c.ended != "":
+					st = c.ended
+				case c.status == "SUCCESSFUL" || c.status == "FAILED":
+					st = strings.ToLower(c.status)
+				}
+				if f.checkoutSays != "" && !c.waiting {
+					st = f.checkoutSays
+				}
+				data := map[string]any{"status": st, "client_transaction_id": c.clientTxn, "payment_failure_reason": "free text", "payment_status": st}
+				switch f.payStatus {
+				case "":
+				case "null":
+					data["payment_status"] = nil
+				default:
+					data["payment_status"] = f.payStatus
+				}
+				b, _ := json.Marshal(map[string]any{"data": data})
+				return b, 200, true
+			}
+		}
+		return []byte(`{"type":"https://developer.sumup.com/problem/not-found"}`), 404, true
 	case method == "POST" && strings.HasSuffix(path, "/checkout"):
 		if f.startRejected {
 			if f.rejectBody != "" {
@@ -110,7 +164,8 @@ func (f *fakeSumUp) call(method, path string, body []byte) ([]byte, int, bool) {
 			} `json:"affiliate"`
 		}
 		_ = json.Unmarshal(body, &req)
-		c := &fakeCheckout{clientTxn: "ctx-" + string(rune('a'+len(f.checkouts))), waiting: true, foreignID: req.Affiliate.Foreign}
+		c := &fakeCheckout{clientTxn: "ctx-" + string(rune('a'+len(f.checkouts))), waiting: true, foreignID: req.Affiliate.Foreign,
+			reader: strings.TrimSuffix(path[strings.LastIndex(path, "/readers/")+9:], "/checkout")}
 		f.checkouts = append(f.checkouts, c)
 		if f.startNetFail {
 			return nil, 0, false
@@ -118,13 +173,13 @@ func (f *fakeSumUp) call(method, path string, body []byte) ([]byte, int, bool) {
 		if f.startStatus != 0 {
 			return []byte(`{"message":"server error"}`), f.startStatus, true
 		}
-		b, _ := json.Marshal(map[string]any{"data": map[string]string{"client_transaction_id": c.clientTxn}})
+		b, _ := json.Marshal(map[string]any{"data": map[string]string{"client_transaction_id": c.clientTxn, "checkout_id": "co-" + c.clientTxn}})
 		return b, 201, true
 	case method == "POST" && strings.HasSuffix(path, "/terminate"):
 		f.terminates++
 		for _, c := range f.checkouts {
 			if c.waiting {
-				c.waiting = false
+				c.waiting, c.ended = false, "cancelled"
 				if f.terminateFails {
 					c.status, c.tapped = "FAILED", f.clk.t
 				}
@@ -382,8 +437,8 @@ func TestReaderLostStartReplyTerminatesReader(t *testing.T) {
 	f.startNetFail = true
 	f.tapAt = 25 * time.Second
 	out := runReader(t, newReaderCharger(f, kv, "att:0:ab"), clk)
-	if out.approved || out.reason != "network_error" {
-		t.Fatalf("want declined network_error, got %+v", out)
+	if out.approved || out.reason != "outcome_unknown" {
+		t.Fatalf("want outcome_unknown, got %+v", out)
 	}
 	if f.terminates == 0 {
 		t.Fatal("reader left prompting after a lost checkout reply")
@@ -504,8 +559,8 @@ func TestLostStartReplyRemembersForeignIDForRetry(t *testing.T) {
 	clk, f, kv := newWorld()
 	f.startNetFail = true
 	out := runReader(t, newReaderCharger(f, kv, "att:0:ab"), clk)
-	if out.approved || out.reason != "network_error" {
-		t.Fatalf("want decline network_error, got %+v", out)
+	if out.approved || out.reason != "outcome_unknown" {
+		t.Fatalf("want outcome_unknown, got %+v", out)
 	}
 	rec, found := findAttempt(kv, "att:0:ab")
 	if want := "ut-att:0:ab-1700000000"; !found || rec.Ref != want {
@@ -570,8 +625,8 @@ func TestRedirectOnStartIsNotADefiniteRefusal(t *testing.T) {
 	clk, f, kv := newWorld()
 	f.startStatus = 302
 	out := runReader(t, newReaderCharger(f, kv, "att:0:ab"), clk)
-	if out.approved || out.reason != "network_error" {
-		t.Fatalf("want declined network_error, got %+v", out)
+	if out.approved || out.reason != "outcome_unknown" {
+		t.Fatalf("want outcome_unknown, got %+v", out)
 	}
 	if f.terminates == 0 {
 		t.Fatal("reader not terminated after a 302 on start")
@@ -597,7 +652,7 @@ func TestRedirectOnStartWithTapIsApproved(t *testing.T) {
 
 // The 4xx boundary (ut-docs#6987): 400 and 499 are definite refusals (attempt
 // cleared, no terminate); 100, 199, 300, 399, 500 and 600 take the lost-reply
-// path (terminate, attempt kept, network_error).
+// path (terminate, attempt kept, outcome_unknown).
 func TestStartStatusBoundaryDecidesRefusalVersusLostReply(t *testing.T) {
 	cases := []struct {
 		status  int
@@ -621,8 +676,8 @@ func TestStartStatusBoundaryDecidesRefusalVersusLostReply(t *testing.T) {
 			}
 			continue
 		}
-		if out.reason != "network_error" || f.terminates == 0 || rec.Ref != "ut-att:0:ab-1700000000" {
-			t.Fatalf("status %d: want lost-reply (network_error, terminate, Ref kept), got %+v terminates=%d Ref=%q", tc.status, out, f.terminates, rec.Ref)
+		if out.reason != "outcome_unknown" || f.terminates == 0 || rec.Ref != "ut-att:0:ab-1700000000" {
+			t.Fatalf("status %d: want lost-reply (outcome_unknown, terminate, Ref kept), got %+v terminates=%d Ref=%q", tc.status, out, f.terminates, rec.Ref)
 		}
 	}
 }

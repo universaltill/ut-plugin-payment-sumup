@@ -31,8 +31,9 @@ var passcodeRe = regexp.MustCompile(`^[0-9]{4}$`)
 
 const maxReaderName = 500
 
-// listBudget bounds the readers op "list" (sequential status calls).
-const listBudget = 8 * time.Second
+// listBudget bounds the readers op "list" (sequential status calls): the till
+// gives the hook about 3 s in all.
+const listBudget = 1500 * time.Millisecond
 
 type pairedReader struct {
 	ID         string
@@ -118,7 +119,7 @@ func adminCall(api sumupAPI, method, path string, body []byte) ([]byte, string) 
 	b, status, ok := api.call(method, path, body)
 	switch {
 	case !ok || status >= 500:
-		return nil, "network_error"
+		return b, "network_error"
 	case status < 200 || status >= 300:
 		return b, readerAdminDecline(status)
 	}
@@ -254,21 +255,27 @@ func getMenuLock(api sumupAPI, id string) (enabled bool, reason string) {
 	return out.Data.MenuLock.Enabled, ""
 }
 
-// settingsReason refines a 422: SumUp's example type READER_OFFLINE is read
-// from the machine-readable `type` only, never from the text.
+// settingsReason refines a refused settings call from the machine-readable
+// `type` only, never from the text.
 func settingsReason(reason string, body []byte) string {
-	if reason != "reader_unprocessable" {
+	if reason != "reader_unprocessable" && reason != "network_error" {
 		return reason
 	}
-	var e struct {
-		Type   string `json:"type"`
-		Errors struct {
-			Type string `json:"type"`
-		} `json:"errors"`
-	}
-	_ = json.Unmarshal(body, &e)
-	if e.Type == "READER_OFFLINE" || e.Errors.Type == "READER_OFFLINE" {
+	_, typ := readerStartDecline(422, body)
+	switch typ {
+	case "READER_OFFLINE":
 		return "reader_offline"
+	case "UNSUPPORTED_DEVICE_MODEL":
+		return "unsupported_model"
+	case "UNSUPPORTED_FIRMWARE_VERSION":
+		return "unsupported_firmware"
+	case "READER_ACTION_FAILED":
+		return "reader_action_failed"
+	case "READER_ACTION_TIMEOUT":
+		return "reader_action_timeout"
+	}
+	if reason == "network_error" {
+		return reason
 	}
 	return "settings_unsupported"
 }

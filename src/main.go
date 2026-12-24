@@ -75,6 +75,12 @@ func blobCommit(h int32) int32
 //go:wasmimport ut blob_get_open
 func blobGetOpen(nPtr, nLen uint32) int32
 
+//go:wasmimport ut blob_delete
+func blobDelete(nPtr, nLen uint32) int32
+
+//go:wasmimport ut blob_list
+func blobList(dstPtr, dstCap uint32) int32
+
 //go:wasmimport ut blob_read
 func blobRead(h int32, dstPtr, dstCap uint32) int32
 
@@ -164,6 +170,34 @@ func (hostStorage) get(key string) string {
 type hostBlobs struct{}
 
 const maxBlobRead = 1 << 20
+
+// del removes a blob; one that is not there is no error.
+func (hostBlobs) del(name string) error {
+	np, nl := ptrOf([]byte(name))
+	if rc := blobDelete(np, nl); rc != 0 && rc != -1 {
+		return fmt.Errorf("blob_delete %q: host code %d", name, rc)
+	}
+	return nil
+}
+
+// list returns the names of all blobs of this plugin.
+func (hostBlobs) list() ([]string, error) {
+	var raw string
+	var n int32
+	for range 3 { // another event may add a file between the two calls
+		raw, n = readGrow(func(dst []byte) int32 {
+			p, c := ptrOf(dst)
+			return blobList(p, c)
+		})
+		if n >= 0 {
+			break
+		}
+	}
+	if n < 0 {
+		return nil, fmt.Errorf("blob_list: host code %d", n)
+	}
+	return blobNames([]byte(raw))
+}
 
 func (hostBlobs) put(name string, b []byte) error {
 	np, nl := ptrOf([]byte(name))
@@ -259,39 +293,31 @@ const (
 )
 
 func approve(amount int64, currency, authCode string) {
-	approveWithTip(amount, currency, authCode, 0)
+	approveOutcome(amount, currency, readerOutcome{authCode: authCode}, false)
 }
 
-// approveWithTip is approve, but also reports a tip the reader captured
-// from the customer (integer minor units, same convention as universal-till's
-// own `tip` tender field). universal-till's completeTender reads this back
-// off the authorize response and applies it to the payment — the customer
-// only picks a tip on the reader itself, after the till already sent the
-// charge amount, so there is no other way for the till to learn it.
-// tipAmount is omitted from the JSON entirely when zero, so every other
-// approve() caller (demo mode, refunds — neither has a real tip to report)
-// is byte-for-byte unaffected.
-func approveWithTip(amount int64, currency, authCode string, tipAmount int64) {
-	fields := map[string]any{
-		"provider": "sumup", "amount": amount, "currency": currency,
-		"outcome": "approved", "auth_code": authCode,
-	}
-	if tipAmount > 0 {
-		fields["tip_amount"] = tipAmount
-	}
+// approveOutcome answers an approval, with the tip the customer picked on the
+// reader (integer minor units; the till adds it to the payment: it cannot know
+// it otherwise) and, with the capabilities preview on, the card lines for the
+// receipt (receipttext.go). Both are left out when there is none, so every
+// other caller's answer is unchanged.
+func approveOutcome(amount int64, currency string, out readerOutcome, withReceipt bool) {
+	fields := approveFields(amount, currency, out, withReceipt)
 	if persistResult {
 		// transaction_ref: core stores it with the sale and hands it back on a
-		// refund (ut-docs#6438); auth_code keeps its meaning.
-		fields["transaction_ref"] = authCode
-		saveAuthorizeResult(pluginKV, fields, &recentEntry{
-			ID: curEventID, Ref: authCode, Amount: amount, Tip: tipAmount, At: time.Now().Unix(),
+		// refund (ut-docs#6438); auth_code keeps its meaning. The card lines are
+		// not kept in the plugin's storage.
+		stored := approveFields(amount, currency, out, false)
+		fields["transaction_ref"], stored["transaction_ref"] = out.authCode, out.authCode
+		saveAuthorizeResult(pluginKV, stored, &recentEntry{
+			ID: curEventID, Ref: out.authCode, Amount: amount, Tip: out.tip, At: time.Now().Unix(),
 		})
 	}
 	result, _ := json.Marshal(fields)
-	if tipAmount > 0 {
-		logf("sumup: APPROVED %d %s (%s), tip %d", amount, currency, maskRef(authCode), tipAmount)
+	if out.tip > 0 {
+		logf("sumup: APPROVED %d %s (%s), tip %d", amount, currency, maskRef(out.authCode), out.tip)
 	} else {
-		logf("sumup: APPROVED %d %s (%s)", amount, currency, maskRef(authCode))
+		logf("sumup: APPROVED %d %s (%s)", amount, currency, maskRef(out.authCode))
 	}
 	_, _ = os.Stdout.Write(append(result, '\n'))
 	os.Exit(approvedExit)
@@ -336,6 +362,7 @@ func main() {
 	amount := ev.Payload.Amount
 	curEventID = ev.ID
 	ev.Payload.EventID = ev.ID
+	ev.Payload.Now = start.Unix()
 
 	// The reader setup card (setupview.go; dark unless the capabilities
 	// preview is on, darkgate.go): view + actions, own answer.
@@ -351,6 +378,25 @@ func main() {
 		os.Exit(0)
 	}
 	persistResult = !strings.HasSuffix(ev.Type, ".refund")
+
+	// The cashier's Cancel (readerwait.go): the running authorize call acts on
+	// it. Not taken = non-zero exit, and the till says so.
+	if strings.HasSuffix(ev.Type, ".cancel") {
+		if !cancelHookFromSettings(setting, pluginKV, ev.Payload) {
+			os.Exit(declinedExit)
+		}
+		os.Exit(approvedExit)
+	}
+
+	// What happened to a payment (status.go): read only.
+	if strings.HasSuffix(ev.Type, ".status") {
+		out, ok := statusHookFromSettings(setting, newHostSumUp, pluginKV, realClock{}, ev.Payload)
+		if !ok {
+			os.Exit(declinedExit)
+		}
+		_, _ = os.Stdout.Write(append(out, '\n'))
+		os.Exit(approvedExit)
+	}
 
 	// Receipt card block (receipt.go): read-only, never part of an authorize;
 	// answers not_enabled with no SumUp call while the preview is off.
@@ -373,7 +419,7 @@ func main() {
 		var readerDecline string
 		readerID, readerDecline = chooseReader(ev.Payload.ReaderID, setting("sumup_reader_id"))
 		if readerDecline != "" {
-			decline(amount, "", readerDecline)
+			decline(amount, "", earlyCode(pluginKV, pluginLinks, ev, readerDecline))
 		}
 	} else {
 		readerID = strings.TrimSpace(setting("sumup_reader_id"))
@@ -388,6 +434,7 @@ func main() {
 	shop := shopContext()
 	currency, currencyDecline := resolveCurrency(savedCurrency, ev.Payload.Currency, shop)
 	if currencyDecline != "" {
+		currencyDecline = earlyCode(pluginKV, pluginLinks, ev, currencyDecline)
 		if readerID != "" {
 			decline(amount, declinedCurrency(savedCurrency, ev.Payload.Currency, shop), currencyDecline)
 		}
@@ -415,20 +462,20 @@ func main() {
 	// declines instead of approving (ut-docs#6599).
 	mode, why := authorizeMode(testMode, apiKey, readerID)
 	if why != "" {
-		decline(amount, currency, why)
+		decline(amount, currency, earlyCode(pluginKV, pluginLinks, ev, why))
 	}
 	if mode == "demo" {
-		if ok, code := demoAuthorize(amount); ok {
-			approve(amount, currency, code)
-		} else {
-			decline(amount, currency, code)
+		code, declined := demoSale(pluginKV, ev.ID, amount)
+		if declined != "" {
+			decline(amount, currency, declined)
 		}
+		approve(amount, currency, code)
 		return
 	}
 
 	merchantCode := strings.TrimSpace(setting("sumup_merchant_code"))
 	if merchantCode == "" {
-		decline(amount, currency, "no_merchant_code")
+		decline(amount, currency, earlyCode(pluginKV, pluginLinks, ev, "no_merchant_code"))
 	}
 	affKey, appID := affiliateConfig(setting)
 	// Capabilities (darkgate.go, wiring.go): with the preview off this is
@@ -436,11 +483,11 @@ func main() {
 	solo, goc, tipInvalid := planCharge(setting, ev.Payload.ReaderKind, chargeBase{
 		api: hostSumUp{apiKey: apiKey, merchantCode: merchantCode}, clk: realClock{}, kv: pluginKV,
 		affiliateKey: affKey, appID: appID, merchantCode: merchantCode, currency: currency,
-		readerID: readerID, requestID: ev.ID, amount: amount, start: start,
+		readerID: readerID, requestID: ev.ID, amount: amount, start: start, wait: ev.Payload.wait(), tip: ev.Payload.Tip,
 	})
 	if goc != nil {
 		if out := goc.run(); out.approved {
-			approveWithTip(amount, currency, out.authCode, out.tip)
+			approveOutcome(amount, currency, out, capsEnabled(setting))
 		} else {
 			decline(amount, currency, out.reason)
 		}
@@ -451,7 +498,7 @@ func main() {
 	}
 	c := solo
 	if out := c.run(); out.approved {
-		approveWithTip(amount, currency, out.authCode, out.tip)
+		approveOutcome(amount, currency, out, capsEnabled(setting))
 	} else {
 		decline(amount, currency, out.reason)
 	}
@@ -470,7 +517,7 @@ func readersHook(p eventPayload) {
 func refundTxn(apiKey string, testMode bool, p eventPayload, currency string) {
 	var api sumupAPI // nil without a key: a real reference then declines no_api_key
 	if apiKey != "" {
-		api = hostSumUp{apiKey: apiKey}
+		api = refundAPIFor(setting, hostSumUp{apiKey: apiKey})
 	}
 	id, reason := refundSale(api, strings.TrimSpace(setting("sumup_merchant_code")), pluginKV, pluginLinks, p)
 	if reason == declineUnknownOriginal && testMode {

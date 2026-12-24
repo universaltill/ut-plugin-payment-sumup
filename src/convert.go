@@ -38,6 +38,14 @@ type transactionPollEntry struct {
 	ID        string          `json:"id"`
 	Status    string          `json:"status"`
 	TipAmount json.RawMessage `json:"tip_amount"`
+	Amount    json.RawMessage `json:"amount"` // tip included
+	// For the receipt only (receipttext.go); raw, so that an odd shape can
+	// never hide a payment.
+	Code         json.RawMessage `json:"transaction_code"`
+	CardAuth     json.RawMessage `json:"auth_code"`
+	EntryMode    json.RawMessage `json:"entry_mode"`
+	Verification json.RawMessage `json:"verification_method"`
+	Card         json.RawMessage `json:"card"`
 }
 
 // parseTransactionPoll decodes one Transactions-list poll response body

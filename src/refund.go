@@ -27,35 +27,43 @@ func refundPath(merchantCode, txnID string) string {
 	return "/v1.0/merchants/" + url.PathEscape(merchantCode) + "/payments/" + url.PathEscape(txnID) + "/refunds"
 }
 
-// refundOne asks SumUp to refund amount (integer minor units) on one
-// transaction.
-func refundOne(api sumupAPI, merchantCode, txnID string, amount int64) (done, tooLarge bool, reason string) {
+// refundReply is SumUp's answer to one refund request.
+type refundReply struct {
+	done        bool
+	tooLarge    bool   // definite: this transaction cannot take that refund
+	nothingLeft bool   // definite: everything was given back already
+	reason      string // "" when done; declineRefundUnknown = no definite answer
+}
+
+// sendRefund asks SumUp to refund amount (integer minor units) on one
+// transaction. Only a 2xx and a 4xx are answers. Everything else (no reply,
+// 5xx, 3xx, 408) may have been applied and is declineRefundUnknown: the till
+// takes any other code for "nothing sent" and lets the cashier start a new
+// refund. The host reports a failed connection and a lost reply with the same
+// code, so "nothing was sent" can not be proven here (sumupAnswers does that
+// before the call). SumUp's own code goes to the log only.
+func sendRefund(api sumupAPI, merchantCode, txnID string, amount int64) refundReply {
 	reqBody, _ := json.Marshal(map[string]any{"amount": amount})
 	body, status, ok := api.call("POST", refundPath(merchantCode, txnID), reqBody)
 	if !ok {
-		return false, false, "network_error"
+		return refundReply{reason: declineRefundUnknown}
 	}
 	// The v1.0 endpoint answers 201 on success; treat any 2xx as success.
 	if status >= 200 && status < 300 {
-		return true, false, ""
+		return refundReply{done: true}
+	}
+	if status < 400 || status >= 500 || status == 408 {
+		return refundReply{reason: declineRefundUnknown}
 	}
 	var errResp struct {
-		Message string `json:"message"`
-		Error   string `json:"error_code"`
+		Error string `json:"error_code"`
 	}
 	_ = json.Unmarshal(body, &errResp)
-	if status >= 500 {
-		return false, false, "network_error" // a 5xx may have been applied: unknown
-	}
-	return false, sumupTooLarge(status), firstNonEmpty(errResp.Error, errResp.Message, "refund_failed")
+	logf("sumup: refund refused: http %d %s", status, scrubRefs(sanitizeType(errResp.Error)))
+	return refundReply{tooLarge: sumupTooLarge(status), nothingLeft: nothingLeft(status, body), reason: declineRefundDenied}
 }
 
-const (
-	refundsKey           = "refunds"
-	maxRefundRecords     = 8
-	declineRefundUnknown = "refund_outcome_unknown"
-	declineRefundStorage = "refund_storage_error"
-)
+const declineRefundUnknown = "refund_outcome_unknown"
 
 // refundRecord remembers a refund sent for one event id (ut-docs#6598).
 // SumUp's refund call has no idempotency key, so a retry after a lost reply
@@ -63,50 +71,34 @@ const (
 type refundRecord struct {
 	ID    string `json:"id"`
 	Ref   string `json:"ref"`
-	State string `json:"state"` // "sending" (reply not seen) or "done"; per-leg: "legs" or "done"
+	State string `json:"state"` // refundstore.go; per-leg: "legs" or "done"
 	// Legs is set only by a per-leg refund (v1.7.0, ut-docs#6603); a v1.6.0
 	// record has none and is read as one whole-amount refund on Ref.
 	Legs []legRecord `json:"legs,omitempty"`
+	// Since v1.14.0 (refundproof.go): what was sent, when (unix seconds) and,
+	// once matched, SumUp's refund event id. Unused when Legs is set.
+	Amount int64 `json:"amount,omitempty"`
+	At     int64 `json:"at,omitempty"`
+	Ev     int64 `json:"ev,omitempty"`
 }
 
-// legRecord is one leg of a per-leg refund; State "" = not sent, "sending",
-// "done".
+// legRecord is one leg of a per-leg refund; State "" = not sent.
 type legRecord struct {
 	Ref    string `json:"ref"`
 	Amount int64  `json:"amount"`
 	State  string `json:"state,omitempty"`
+	At     int64  `json:"at,omitempty"` // as in refundRecord
+	Ev     int64  `json:"ev,omitempty"`
 }
 
-func loadRefundRecords(kv kvStore) []refundRecord {
-	var l []refundRecord
-	_ = json.Unmarshal([]byte(kv.get(refundsKey)), &l)
-	return l
-}
-
-// saveRefundRecord upserts rec (newest last, bounded); state "" removes it.
-// It returns the storage error (also logged). Callers that write "sending"
-// before a money call must fail closed on it (ut-docs#6650); the ones that
-// write "done" or clear may ignore it: the call already happened or nothing
-// was sent.
-func saveRefundRecord(kv kvStore, rec refundRecord) error {
-	out := make([]refundRecord, 0, maxRefundRecords)
-	for _, o := range loadRefundRecords(kv) {
-		if o.ID != rec.ID {
-			out = append(out, o)
+// started: money of this refund moved or may have moved.
+func (r refundRecord) started() bool {
+	for _, l := range r.Legs {
+		if l.State != "" {
+			return true
 		}
 	}
-	if rec.State != "" {
-		out = append(out, rec)
-	}
-	if len(out) > maxRefundRecords {
-		out = out[len(out)-maxRefundRecords:]
-	}
-	b, _ := json.Marshal(out)
-	err := kv.put(refundsKey, b)
-	if err != nil {
-		logf("sumup: could not save the refund record (%v); a retry of this refund may need the SumUp dashboard", err)
-	}
-	return err
+	return len(r.Legs) == 0 && r.State != ""
 }
 
 // legTotal is what core says the original payment on ref took (0 = unknown).
@@ -126,48 +118,86 @@ func legTotal(p eventPayload, ref string) int64 {
 //
 // A demo- reference is approved without a call; a real one needs api (nil =
 // no key: no_api_key). With an event id, a record is written before the
-// call: a repeat of a finished refund is answered from it; a retry after a
-// lost reply goes to the SAME leg only, and only when it is a full refund of
-// that leg (SumUp then answering "nothing left" is our own refund); a partial
-// one cannot be told apart from a second refund, so it declines
-// refund_outcome_unknown rather than risk paying twice.
+// call (refundstore.go): a repeat of a finished refund is answered from it; a
+// retry after a lost reply is settled on the SAME transaction only
+// (settleRefund, refundproof.go). Another open refund of the payment is settled
+// first (refundsettle.go).
+//
+// Every decline goes through safeRefundCode (declinecodes.go).
 func refundSale(api sumupAPI, merchantCode string, kv kvStore, links linkStore, p eventPayload) (txnID, decline string) {
+	txnID, decline = refundAny(api, strings.TrimSpace(merchantCode), kv, links, p)
+	return txnID, safeRefundCode(refundsOf(kv, links), p.EventID, decline)
+}
+
+func refundAny(api sumupAPI, merchantCode string, kv kvStore, links linkStore, p eventPayload) (txnID, decline string) {
+	st := refundsOf(kv, links)
 	if perLegMode(p) {
-		return refundLegs(api, merchantCode, kv, p)
+		return refundLegs(api, merchantCode, st, p)
 	}
-	if p.EventID != "" {
-		for _, rec := range loadRefundRecords(kv) {
-			if rec.ID != p.EventID {
-				continue
-			}
-			if rec.State == "done" {
-				return rec.Ref, ""
-			}
-			if api == nil {
-				return "", "no_api_key"
-			}
-			if strings.TrimSpace(merchantCode) == "" {
-				return "", declineNoMerchantCode
-			}
-			if t := legTotal(p, rec.Ref); t == 0 || p.Amount < t {
-				return "", declineRefundUnknown
-			}
-			done, tooLarge, reason := refundOne(api, merchantCode, rec.Ref, p.Amount)
-			if done || tooLarge {
-				saveRefundRecord(kv, refundRecord{ID: p.EventID, Ref: rec.Ref, State: "done"})
-				return rec.Ref, ""
-			}
-			if reason != "network_error" {
-				saveRefundRecord(kv, refundRecord{ID: p.EventID}) // definite: start fresh next time
-			}
-			return "", reason
+	rec, found, err := st.byID(p.EventID)
+	switch {
+	case err != nil:
+		logf("sumup: the refund records cannot be read: %v", err)
+		return "", declineRefundUnknown
+	case !found:
+	case rec.State == refundDone:
+		return rec.Ref, ""
+	case rec.State == refundFound:
+		rec.State = refundDone
+		st.save(rec)
+		return rec.Ref, ""
+	case rec.State != refundSending || rec.Amount != 0 && rec.Amount != p.Amount:
+		return "", declineRefundUnknown
+	case api == nil || merchantCode == "":
+		logf("sumup: an open refund cannot be looked up without the API key and the merchant code")
+		return "", declineRefundUnknown
+	default:
+		t := legTotal(p, rec.Ref)
+		ev, done := settleRefund(api, merchantCode, st, p.EventID, rec.Ref, p.Amount, rec.At, t > 0 && p.Amount >= t)
+		if !done {
+			return "", declineRefundUnknown // the record stays: a later retry looks again
 		}
+		rec.State, rec.Amount, rec.Ev = refundDone, p.Amount, ev
+		st.save(rec)
+		return rec.Ref, ""
 	}
 	refs := refundRefs(kv, links, p, "sale_txn:")
 	if len(refs) == 0 {
 		return "", declineUnknownOriginal
 	}
-	last := "refund_failed"
+	mark := func(id string, ev int64) func(state string) error {
+		return func(state string) error {
+			if p.EventID == "" {
+				return nil // an older till sends no id: nothing to repeat
+			}
+			return st.save(refundRecord{ID: p.EventID, Ref: id, State: state, Amount: p.Amount, At: p.Now, Ev: ev})
+		}
+	}
+	// Every payment of the sale is looked at before anything is sent. "Whole" only
+	// counts with one candidate: the refund could go to another payment.
+	beside := map[string]map[string]bool{}
+	for _, id := range refs {
+		if strings.HasPrefix(id, demoRefPrefix) {
+			continue
+		}
+		t := legTotal(p, id)
+		b, blocked := st.settleOthers(api, merchantCode, p.EventID, id, p.Amount, len(refs) == 1 && t > 0 && p.Amount >= t)
+		if blocked {
+			logf("sumup: an earlier refund on %s has no answer yet; nothing more is sent", maskRef(id))
+			return "", declineRefundNotSent
+		}
+		beside[id] = b
+	}
+	for _, id := range refs {
+		took, err := st.adopt(p.EventID, id, p.Amount, func(ev int64) error { return mark(id, ev)(refundDone) })
+		if err != nil {
+			return "", declineRefundNotSent
+		}
+		if took {
+			return id, ""
+		}
+	}
+	last := declineRefundNotSent
 	for _, id := range refs {
 		if strings.HasPrefix(id, demoRefPrefix) {
 			return id, "" // nothing real was charged: nothing to send back
@@ -175,38 +205,16 @@ func refundSale(api sumupAPI, merchantCode string, kv kvStore, links linkStore, 
 		if api == nil {
 			return "", "no_api_key"
 		}
-		if strings.TrimSpace(merchantCode) == "" {
+		if merchantCode == "" {
 			return "", declineNoMerchantCode
 		}
-		if p.EventID != "" {
-			// Fail closed: without the "sending" record a lost reply would be
-			// retried as a new refund (double refund, ut-docs#6650).
-			if err := saveRefundRecord(kv, refundRecord{ID: p.EventID, Ref: id, State: "sending"}); err != nil {
-				saveRefundRecord(kv, refundRecord{ID: p.EventID}) // best effort: no stale earlier candidate
-				return "", declineRefundStorage
-			}
-		}
-		done, tooLarge, reason := refundOne(api, merchantCode, id, p.Amount)
+		done, tooLarge, reason := st.sendOnce(api, merchantCode, p.EventID, id, p.Amount, beside[id], mark(id, 0))
 		if done {
-			if p.EventID != "" {
-				saveRefundRecord(kv, refundRecord{ID: p.EventID, Ref: id, State: "done"})
-			}
 			logf("sumup: REFUNDED %d on %s", p.Amount, maskRef(id))
 			return id, ""
 		}
-		last = reason
-		if !tooLarge {
-			if p.EventID != "" && reason != "network_error" {
-				saveRefundRecord(kv, refundRecord{ID: p.EventID}) // definite refusal: nothing sent
-			}
-			return "", reason
-		}
-		if p.EventID != "" {
-			// Definite "too large": nothing sent on id. Clear now, before the
-			// next candidate's "sending" save: a stale "sending" record on id
-			// would make a retry resend here, read "nothing left" as ours and
-			// approve with no money moved (ut-docs#6650 review F1).
-			saveRefundRecord(kv, refundRecord{ID: p.EventID})
+		if last = reason; !tooLarge {
+			break
 		}
 	}
 	return "", last

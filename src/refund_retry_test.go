@@ -2,12 +2,15 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
+	"net/url"
 	"strings"
 	"testing"
 )
 
-// ledgerSumUp models POST /v0.1/me/refund/{txn}: 201 on success, 409 when the
-// amount is above what is left (SumUp has no idempotency key on this call).
+// ledgerSumUp models the v1.0 refund call: 201 on success, 422 with
+// max_refundable_amount 0 when nothing is left, 409 when the amount is above
+// what is left (SumUp has no idempotency key on this call).
 // loseReplies: the next N refunds are applied at SumUp but the plugin sees a
 // transport failure.
 type ledgerSumUp struct {
@@ -18,6 +21,9 @@ type ledgerSumUp struct {
 }
 
 func (l *ledgerSumUp) call(method, path string, body []byte) ([]byte, int, bool) {
+	if method != "POST" {
+		return l.show(path)
+	}
 	txn, ok := refundTxnFromPath(path)
 	if method != "POST" || !ok {
 		return []byte(`{"message":"unexpected"}`), 400, true
@@ -30,7 +36,10 @@ func (l *ledgerSumUp) call(method, path string, body []byte) ([]byte, int, bool)
 	}
 	l.bodies = append(l.bodies, string(body))
 	amt := req.Amount
-	if amt > l.captured[txn]-l.refunded[txn] {
+	if left := l.captured[txn] - l.refunded[txn]; amt > left && left == 0 {
+		// The documented answer once everything was given back.
+		return []byte(`{"title":"Refund failed","errors":[{"code":"INVALID_AMOUNT","reason":"amount_too_high","max_refundable_amount":0}]}`), 422, true
+	} else if amt > left {
 		return []byte(`{"error_code":"CONFLICT"}`), 409, true
 	}
 	l.refunded[txn] += amt
@@ -52,6 +61,24 @@ func refundTxnFromPath(path string) (string, bool) {
 
 const testMerchant = "MCODE"
 
+// show is the payment as SumUp shows it: no refund events (seen on 2026-11-17).
+func (l *ledgerSumUp) show(path string) ([]byte, int, bool) {
+	u, _ := url.Parse(path)
+	if code := u.Query().Get("transaction_code"); code != "" {
+		return paymentRow(code), 200, true
+	}
+	ref := u.Query().Get("id")
+	if l.captured[ref] == 0 {
+		return nil, 404, true
+	}
+	return []byte(fmt.Sprintf(`{"id":%q,"transaction_code":"CODE-%s","status":"SUCCESSFUL","amount":%s}`, ref, ref, major(l.captured[ref]))), 200, true
+}
+
+// paymentRow is a history that shows the payment and no refund.
+func paymentRow(code string) []byte {
+	return []byte(fmt.Sprintf(`{"items":[{"id":"p","transaction_code":%q,"type":"PAYMENT","status":"SUCCESSFUL","amount":1.00,"timestamp":"2026-01-01T00:00:00Z"}]}`, code))
+}
+
 func newLedger(loseReplies int, captured map[string]int64) *ledgerSumUp {
 	return &ledgerSumUp{captured: captured, refunded: map[string]int64{}, loseReplies: loseReplies}
 }
@@ -67,8 +94,8 @@ func TestRefundLostReplyPartialRetryNeverRefundsTwice(t *testing.T) {
 	kv, links := memKV{}, linkStore{blobs: newFakeBlobs()}
 	_, r1 := refundSale(api, testMerchant, kv, links, p)
 	_, r2 := refundSale(api, testMerchant, kv, links, p)
-	if r1 != "network_error" {
-		t.Fatalf("first attempt = %q, want network_error", r1)
+	if r1 != declineRefundUnknown {
+		t.Fatalf("first attempt = %q, want %s", r1, declineRefundUnknown)
 	}
 	if r2 == "" {
 		t.Errorf("retry of an unconfirmed partial refund must not be approved blindly")
@@ -101,8 +128,8 @@ func TestRefundLostReplyFullRetryIsRecorded(t *testing.T) {
 	kv, links := memKV{}, linkStore{blobs: newFakeBlobs()}
 	_, r1 := refundSale(api, testMerchant, kv, links, p)
 	id, r2 := refundSale(api, testMerchant, kv, links, p)
-	if r1 != "network_error" || r2 != "" || id != "txn-1" {
-		t.Fatalf("attempt1=%q attempt2=(%q,%q), want network_error then approve on txn-1", r1, id, r2)
+	if r1 != declineRefundUnknown || r2 != "" || id != "txn-1" {
+		t.Fatalf("attempt1=%q attempt2=(%q,%q), want unknown then approve on txn-1", r1, id, r2)
 	}
 	if api.refunded["txn-1"] != 1250 {
 		t.Errorf("refunded %d, want 1250", api.refunded["txn-1"])
@@ -133,20 +160,5 @@ func TestRefundDefiniteFailureAllowsFreshRetry(t *testing.T) {
 	api.captured["txn-1"] = 1250
 	if _, r := refundSale(api, testMerchant, kv, links, p); r != "" {
 		t.Fatalf("fresh retry declined: %q", r)
-	}
-}
-
-// The record is bounded.
-func TestRefundRecordBounded(t *testing.T) {
-	api := newLedger(0, map[string]int64{"txn-1": 1 << 30})
-	kv, links := memKV{}, linkStore{blobs: newFakeBlobs()}
-	for i := 0; i < 50; i++ {
-		p := retryPayload(100, origPayment{TransactionRef: "txn-1", Amount: 1 << 30})
-		p.EventID = "evt-" + string(rune('a'+i%26)) + string(rune('a'+i/26))
-		refundSale(api, testMerchant, kv, links, p)
-	}
-	var list []json.RawMessage
-	if err := json.Unmarshal([]byte(kv.get(refundsKey)), &list); err != nil || len(list) > maxRefundRecords {
-		t.Fatalf("records = %d (err %v), want <= %d", len(list), err, maxRefundRecords)
 	}
 }

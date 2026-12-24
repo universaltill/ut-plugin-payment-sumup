@@ -22,6 +22,9 @@ func newLegFake(captured map[string]int64) *legFake {
 }
 
 func (f *legFake) call(method, path string, body []byte) ([]byte, int, bool) {
+	if method != "POST" {
+		return f.show(path)
+	}
 	txn, _ := refundTxnFromPath(path)
 	f.calls = append(f.calls, txn)
 	if f.failNet[txn] {
@@ -94,7 +97,7 @@ func TestLegsTwoLegsEachOwnAmount(t *testing.T) {
 	if fmt.Sprint(api.calls) != "[txn-A txn-B]" || api.bodies[0] != `{"amount":3000}` || api.bodies[1] != `{"amount":2000}` {
 		t.Fatalf("calls=%v bodies=%v", api.calls, api.bodies)
 	}
-	if rec := loadRefundRecords(kv); len(rec) != 1 || rec[0].State != "done" || rec[0].Ref != "txn-A" || len(rec[0].Legs) != 2 {
+	if rec := refundsOf(kv, links).load(); len(rec) != 1 || rec[0].State != "done" || rec[0].Ref != "txn-A" || len(rec[0].Legs) != 2 {
 		t.Fatalf("record %+v", rec)
 	}
 }
@@ -138,10 +141,10 @@ func TestLegsDefiniteFailureFirstLegStartsFresh(t *testing.T) {
 	kv, links := legEnv()
 	p := lp(5000, "e1", leg("txn-A", 3000, 0, ra(3000)), leg("txn-B", 2000, 0, ra(2000)))
 	_, dec := refundSale(api, testMerchant, kv, links, p)
-	if dec != "CONFLICT" {
-		t.Fatalf("dec=%q, want the leg's reason", dec)
+	if dec != declineRefundDenied {
+		t.Fatalf("dec=%q, want refund_denied", dec)
 	}
-	if rec := loadRefundRecords(kv); len(rec) != 0 {
+	if rec := refundsOf(kv, links).load(); len(rec) != 0 {
 		t.Fatalf("record left behind: %+v", rec)
 	}
 	if len(api.calls) != 1 {
@@ -154,10 +157,10 @@ func TestLegsSendingFullResend(t *testing.T) {
 	api.dropReply["txn-B"] = 1 // applied at SumUp, reply lost
 	kv, links := legEnv()
 	p := lp(5000, "e1", leg("txn-A", 3000, 0, ra(3000)), leg("txn-B", 2000, 0, ra(2000)))
-	if _, dec := refundSale(api, testMerchant, kv, links, p); dec != declineRefundPartial {
-		t.Fatalf("dec=%q, want refund_partial", dec)
+	if _, dec := refundSale(api, testMerchant, kv, links, p); dec != declineRefundUnknown {
+		t.Fatalf("dec=%q, want unknown", dec)
 	}
-	id, dec := refundSale(api, testMerchant, kv, links, p) // resend gets 409 "nothing left": ours
+	id, dec := refundSale(api, testMerchant, kv, links, p) // resend gets 422 "nothing left": ours
 	if dec != "" || id != "txn-A" || api.refunded["txn-B"] != 2000 || api.refunded["txn-A"] != 3000 {
 		t.Fatalf("id=%q dec=%q refunded=%v", id, dec, api.refunded)
 	}
@@ -168,7 +171,7 @@ func TestLegsSendingPartialUnknown(t *testing.T) {
 	api.dropReply["txn-B"] = 1
 	kv, links := legEnv()
 	p := lp(3500, "e1", leg("txn-A", 3000, 0, ra(3000)), leg("txn-B", 2000, 0, ra(500)))
-	if _, dec := refundSale(api, testMerchant, kv, links, p); dec != declineRefundPartial {
+	if _, dec := refundSale(api, testMerchant, kv, links, p); dec != declineRefundUnknown {
 		t.Fatalf("dec=%q", dec)
 	}
 	n := len(api.calls)
@@ -181,7 +184,7 @@ func TestLegsSendingPartialUnknown(t *testing.T) {
 	}
 }
 
-func TestLegsRecordBoundedAndLegacyReadable(t *testing.T) {
+func TestLegsRecordKeptAndLegacyReadable(t *testing.T) {
 	api := newLegFake(map[string]int64{"txn-A": 1 << 30, "txn-B": 1 << 30})
 	kv, links := legEnv()
 	for i := 1; i <= 9; i++ {
@@ -190,9 +193,9 @@ func TestLegsRecordBoundedAndLegacyReadable(t *testing.T) {
 			t.Fatalf("event %d: %q", i, dec)
 		}
 	}
-	rec := loadRefundRecords(kv)
-	if len(rec) != maxRefundRecords || rec[0].ID != "evt-2" || rec[len(rec)-1].ID != "evt-9" {
-		t.Fatalf("records %d first=%s", len(rec), rec[0].ID)
+	rec := refundsOf(kv, links).load()
+	if len(rec) != 9 {
+		t.Fatalf("records %d, want all 9", len(rec))
 	}
 
 	// a v1.6.0 record
@@ -219,16 +222,17 @@ func TestLegsRecordBoundedAndLegacyReadable(t *testing.T) {
 
 func TestLegsRecordFitsHostCap(t *testing.T) {
 	kv := newCapKV()
-	for e := 0; e < maxRefundRecords; e++ {
+	links := linkStore{blobs: newFakeBlobs()}
+	for e := 0; e < 20; e++ {
 		id := fmt.Sprintf("%0145d", e)
 		rec := refundRecord{ID: id, Ref: "ut-" + strings.Repeat("r", 77), State: "legs"}
 		for i := 0; i < maxRefundLegs; i++ {
 			rec.Legs = append(rec.Legs, legRecord{Ref: "ut-" + strings.Repeat("x", 77), Amount: 123456789, State: "done"})
 		}
-		saveRefundRecord(kv, rec)
+		refundsOf(kv, links).save(rec)
 	}
-	if got := len(loadRefundRecords(kv)); got != maxRefundRecords {
-		t.Fatalf("stored %d records (put failed?), size %d", got, len(kv.get(refundsKey)))
+	if got := len(refundsOf(kv, links).load()); got != 20 {
+		t.Fatalf("stored %d records (put failed?)", got)
 	}
 }
 
@@ -315,7 +319,7 @@ func TestLegsRecordMismatchUnknown(t *testing.T) {
 			api := newLegFake(map[string]int64{"txn-A": 3000, "txn-B": 2000, "txn-C": 2000})
 			api.failNet["txn-B"] = true // A done, B left "sending"
 			kv, links := legEnv()
-			if _, dec := refundSale(api, testMerchant, kv, links, stored); dec != declineRefundPartial {
+			if _, dec := refundSale(api, testMerchant, kv, links, stored); dec != declineRefundUnknown {
 				t.Fatalf("setup dec=%q", dec)
 			}
 			before, n := kv[refundsKey], len(api.calls)
