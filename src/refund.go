@@ -41,7 +41,8 @@ type refundReply struct {
 // 5xx, 3xx, 408) may have been applied and is declineRefundUnknown: the till
 // takes any other code for "nothing sent" and lets the cashier start a new
 // refund. The host reports a failed connection and a lost reply with the same
-// code, so "nothing was sent" can not be proven here.
+// code, so "nothing was sent" can not be proven here (sumupAnswers does that
+// before the call). SumUp's own code goes to the log only.
 func sendRefund(api sumupAPI, merchantCode, txnID string, amount int64) refundReply {
 	reqBody, _ := json.Marshal(map[string]any{"amount": amount})
 	body, status, ok := api.call("POST", refundPath(merchantCode, txnID), reqBody)
@@ -52,16 +53,15 @@ func sendRefund(api sumupAPI, merchantCode, txnID string, amount int64) refundRe
 	if status >= 200 && status < 300 {
 		return refundReply{done: true}
 	}
-	var errResp struct {
-		Message string `json:"message"`
-		Error   string `json:"error_code"`
-	}
-	_ = json.Unmarshal(body, &errResp)
 	if status < 400 || status >= 500 || status == 408 {
 		return refundReply{reason: declineRefundUnknown}
 	}
-	return refundReply{tooLarge: sumupTooLarge(status), nothingLeft: nothingLeft(status, body),
-		reason: firstNonEmpty(errResp.Error, errResp.Message, "refund_failed")}
+	var errResp struct {
+		Error string `json:"error_code"`
+	}
+	_ = json.Unmarshal(body, &errResp)
+	logf("sumup: refund refused: http %d %s", status, scrubRefs(sanitizeType(errResp.Error)))
+	return refundReply{tooLarge: sumupTooLarge(status), nothingLeft: nothingLeft(status, body), reason: declineRefundDenied}
 }
 
 // refundOne is sendRefund for a first try.
@@ -134,16 +134,6 @@ func openElsewhere(kv kvStore, eventID, ref string) bool {
 	return false
 }
 
-// openHere: this refund itself is open.
-func openHere(kv kvStore, eventID string) bool {
-	for _, r := range loadRefundRecords(kv) {
-		if r.ID == eventID && eventID != "" {
-			return r.open()
-		}
-	}
-	return false
-}
-
 func loadRefundRecords(kv kvStore) []refundRecord {
 	var l []refundRecord
 	_ = json.Unmarshal([]byte(kv.get(refundsKey)), &l)
@@ -198,7 +188,14 @@ func legTotal(p eventPayload, ref string) int64 {
 // call: a repeat of a finished refund is answered from it; a retry after a
 // lost reply is settled on the SAME transaction only (settleRefund,
 // refundproof.go) and is refund_outcome_unknown when SumUp shows no proof.
+//
+// Every decline goes through safeRefundCode (declinecodes.go).
 func refundSale(api sumupAPI, merchantCode string, kv kvStore, links linkStore, p eventPayload) (txnID, decline string) {
+	txnID, decline = refundAny(api, merchantCode, kv, links, p)
+	return txnID, safeRefundCode(kv, p.EventID, decline)
+}
+
+func refundAny(api sumupAPI, merchantCode string, kv kvStore, links linkStore, p eventPayload) (txnID, decline string) {
 	if perLegMode(p) {
 		return refundLegs(api, merchantCode, kv, p)
 	}
@@ -234,7 +231,7 @@ func refundSale(api sumupAPI, merchantCode string, kv kvStore, links linkStore, 
 			return "", declineRefundUnknown
 		}
 	}
-	last := "refund_failed"
+	last := declineRefundNotSent
 	for _, id := range refs {
 		if strings.HasPrefix(id, demoRefPrefix) {
 			return id, "" // nothing real was charged: nothing to send back
@@ -244,6 +241,9 @@ func refundSale(api sumupAPI, merchantCode string, kv kvStore, links linkStore, 
 		}
 		if strings.TrimSpace(merchantCode) == "" {
 			return "", declineNoMerchantCode
+		}
+		if !sumupAnswers(api, transactionPath(merchantCode, id)) {
+			return "", declineRefundNotSent
 		}
 		if p.EventID != "" {
 			// Fail closed: without the "sending" record a lost reply would be

@@ -159,6 +159,11 @@ func (c *readerCharger) run() readerOutcome {
 	if c.caps && cancelAsked(c.kv, c.requestID) {
 		return c.ended("cancelled") // before anything was started
 	}
+	// Offline is known here, before anything is sent: network_error does not
+	// lock the sale (declinecodes.go). After the start request nothing is.
+	if !sumupAnswers(c.api, readerStatusPath(c.merchantCode, c.readerID)) || c.elapsed() >= c.plan().poll {
+		return refusedReader("network_error")
+	}
 
 	// 1. Start the checkout on the reader. foreign_transaction_id (ours,
 	// unique per start) lets a checkout whose reply we never saw be found
@@ -228,7 +233,7 @@ func (c *readerCharger) run() readerOutcome {
 		// this sale's payment.
 		// Nothing starts after hardDeadline (the host's gate is 30 s).
 		if !c.canCall() {
-			return refusedReader(c.lostStart(ok))
+			return refusedReader("outcome_unknown")
 		}
 		_, _, reached := c.api.call("POST", c.readerPath("terminate"), nil)
 		if foreignID != "" && c.canCall() {
@@ -247,7 +252,7 @@ func (c *readerCharger) run() readerOutcome {
 				return c.ended(c.endCode(t))
 			}
 		}
-		return refusedReader(c.lostStart(ok || reached))
+		return refusedReader("outcome_unknown")
 	}
 	if definiteRefusal {
 		// A definite 4xx refusal: nothing was started, so nothing to settle.
@@ -312,18 +317,6 @@ func (c *readerCharger) attempt(ref, checkoutID string, at int64) attemptEntry {
 		e.Checkout, e.Reader = checkoutID, c.readerID
 	}
 	return e
-}
-
-// lostStart is the decline of a start with no usable reply. With the preview
-// on it is outcome_unknown as soon as anything reached SumUp (the reader may
-// have the payment); with no connection at all it stays network_error, whose
-// text tells the cashier not to charge again if the customer sees a charge,
-// and which does not hold the basket while the shop is offline.
-func (c *readerCharger) lostStart(reached bool) string {
-	if c.caps && reached {
-		return "outcome_unknown"
-	}
-	return "network_error"
 }
 
 // settleEarlier resolves a retry's earlier checkout. done=false means it

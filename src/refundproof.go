@@ -37,9 +37,13 @@ type refundEventRow struct {
 	Timestamp string          `json:"timestamp"`
 }
 
+func transactionPath(merchantCode, txnID string) string {
+	return "/v2.1/merchants/" + url.PathEscape(merchantCode) + "/transactions?id=" + url.QueryEscape(txnID)
+}
+
 // refundEvents reads the REFUND events of a transaction; nil = none or unread.
 func refundEvents(api sumupAPI, merchantCode, txnID string) []refundEventRow {
-	body, status, ok := api.call("GET", "/v2.1/merchants/"+url.PathEscape(merchantCode)+"/transactions?id="+url.QueryEscape(txnID), nil)
+	body, status, ok := api.call("GET", transactionPath(merchantCode, txnID), nil)
 	if !ok || status < 200 || status >= 300 {
 		return nil
 	}

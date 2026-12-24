@@ -165,6 +165,12 @@ func (c *goCharge) run() readerOutcome {
 			return refusedReader("outcome_unknown") // pending, or too early to say it never started
 		}
 	}
+	if !c.inBudget() {
+		return refusedReader("outcome_unknown")
+	}
+	if !sumupAnswers(c.api, readerStatusPath(c.merchantCode, c.readerID)) {
+		return refusedReader("network_error") // offline, and nothing was sent (declinecodes.go)
+	}
 	clientID := goClientID(c.requestID, seq, now.Unix())
 	putAttempt(c.kv, attemptEntry{ID: c.requestID, Ref: clientID, Seq: seq, At: now.Unix()})
 

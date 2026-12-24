@@ -32,7 +32,7 @@ func TestGoCheckoutApprovesOnlyAfterTheTransactionReadsBackSuccessful(t *testing
 	if !out.approved || out.authCode != "uuid-go-1" {
 		t.Fatalf("%+v", out)
 	}
-	req := f.reqs[0]
+	req := f.reqs[1] // after the look whether SumUp answers
 	if req.Method != "POST" || req.Path != "/v0/merchants/"+fMerchant+"/readers/"+c.readerID+"/go-checkout" {
 		t.Fatalf("%+v", req)
 	}

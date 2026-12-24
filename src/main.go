@@ -385,7 +385,7 @@ func main() {
 		var readerDecline string
 		readerID, readerDecline = chooseReader(ev.Payload.ReaderID, setting("sumup_reader_id"))
 		if readerDecline != "" {
-			decline(amount, "", readerDecline)
+			decline(amount, "", earlySaleCode(pluginKV, ev.ID, readerDecline))
 		}
 	} else {
 		readerID = strings.TrimSpace(setting("sumup_reader_id"))
@@ -400,6 +400,11 @@ func main() {
 	shop := shopContext()
 	currency, currencyDecline := resolveCurrency(savedCurrency, ev.Payload.Currency, shop)
 	if currencyDecline != "" {
+		if strings.HasSuffix(ev.Type, ".refund") {
+			currencyDecline = safeRefundCode(pluginKV, ev.ID, currencyDecline)
+		} else {
+			currencyDecline = earlySaleCode(pluginKV, ev.ID, currencyDecline)
+		}
 		if readerID != "" {
 			decline(amount, declinedCurrency(savedCurrency, ev.Payload.Currency, shop), currencyDecline)
 		}
@@ -427,7 +432,7 @@ func main() {
 	// declines instead of approving (ut-docs#6599).
 	mode, why := authorizeMode(testMode, apiKey, readerID)
 	if why != "" {
-		decline(amount, currency, why)
+		decline(amount, currency, earlySaleCode(pluginKV, ev.ID, why))
 	}
 	if mode == "demo" {
 		if ok, code := demoAuthorize(amount); ok {
@@ -440,7 +445,7 @@ func main() {
 
 	merchantCode := strings.TrimSpace(setting("sumup_merchant_code"))
 	if merchantCode == "" {
-		decline(amount, currency, "no_merchant_code")
+		decline(amount, currency, earlySaleCode(pluginKV, ev.ID, "no_merchant_code"))
 	}
 	affKey, appID := affiliateConfig(setting)
 	// Capabilities (darkgate.go, wiring.go): with the preview off this is

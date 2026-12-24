@@ -22,6 +22,9 @@ func newLegFake(captured map[string]int64) *legFake {
 }
 
 func (f *legFake) call(method, path string, body []byte) ([]byte, int, bool) {
+	if method != "POST" {
+		return nil, 404, true // the look before a refund: SumUp answers
+	}
 	txn, _ := refundTxnFromPath(path)
 	f.calls = append(f.calls, txn)
 	if f.failNet[txn] {
@@ -138,8 +141,8 @@ func TestLegsDefiniteFailureFirstLegStartsFresh(t *testing.T) {
 	kv, links := legEnv()
 	p := lp(5000, "e1", leg("txn-A", 3000, 0, ra(3000)), leg("txn-B", 2000, 0, ra(2000)))
 	_, dec := refundSale(api, testMerchant, kv, links, p)
-	if dec != "CONFLICT" {
-		t.Fatalf("dec=%q, want the leg's reason", dec)
+	if dec != declineRefundDenied {
+		t.Fatalf("dec=%q, want refund_denied", dec)
 	}
 	if rec := loadRefundRecords(kv); len(rec) != 0 {
 		t.Fatalf("record left behind: %+v", rec)

@@ -60,6 +60,8 @@ type fakeSumUp struct {
 	onCall         func(method, path string)
 	checkoutSays   string // GET checkout status once the reader is done, whatever happened to the payment
 	payStatus      string // GET checkout payment_status; "" = null
+	down           bool   // no connection to SumUp at all
+	posts          int
 }
 
 type fakeCheckout struct {
@@ -109,6 +111,12 @@ func (f *fakeSumUp) call(method, path string, body []byte) ([]byte, int, bool) {
 	f.advance()
 	if f.onCall != nil {
 		f.onCall(method, path)
+	}
+	if method == "POST" {
+		f.posts++
+	}
+	if f.down {
+		return nil, 0, false
 	}
 	switch {
 	case method == "GET" && strings.Contains(path, "/checkout/"):
@@ -425,8 +433,8 @@ func TestReaderLostStartReplyTerminatesReader(t *testing.T) {
 	f.startNetFail = true
 	f.tapAt = 25 * time.Second
 	out := runReader(t, newReaderCharger(f, kv, "att:0:ab"), clk)
-	if out.approved || out.reason != "network_error" {
-		t.Fatalf("want declined network_error, got %+v", out)
+	if out.approved || out.reason != "outcome_unknown" {
+		t.Fatalf("want outcome_unknown, got %+v", out)
 	}
 	if f.terminates == 0 {
 		t.Fatal("reader left prompting after a lost checkout reply")
@@ -547,8 +555,8 @@ func TestLostStartReplyRemembersForeignIDForRetry(t *testing.T) {
 	clk, f, kv := newWorld()
 	f.startNetFail = true
 	out := runReader(t, newReaderCharger(f, kv, "att:0:ab"), clk)
-	if out.approved || out.reason != "network_error" {
-		t.Fatalf("want decline network_error, got %+v", out)
+	if out.approved || out.reason != "outcome_unknown" {
+		t.Fatalf("want outcome_unknown, got %+v", out)
 	}
 	rec, found := findAttempt(kv, "att:0:ab")
 	if want := "ut-att:0:ab-1700000000"; !found || rec.Ref != want {
@@ -613,8 +621,8 @@ func TestRedirectOnStartIsNotADefiniteRefusal(t *testing.T) {
 	clk, f, kv := newWorld()
 	f.startStatus = 302
 	out := runReader(t, newReaderCharger(f, kv, "att:0:ab"), clk)
-	if out.approved || out.reason != "network_error" {
-		t.Fatalf("want declined network_error, got %+v", out)
+	if out.approved || out.reason != "outcome_unknown" {
+		t.Fatalf("want outcome_unknown, got %+v", out)
 	}
 	if f.terminates == 0 {
 		t.Fatal("reader not terminated after a 302 on start")
@@ -640,7 +648,7 @@ func TestRedirectOnStartWithTapIsApproved(t *testing.T) {
 
 // The 4xx boundary (ut-docs#6987): 400 and 499 are definite refusals (attempt
 // cleared, no terminate); 100, 199, 300, 399, 500 and 600 take the lost-reply
-// path (terminate, attempt kept, network_error).
+// path (terminate, attempt kept, outcome_unknown).
 func TestStartStatusBoundaryDecidesRefusalVersusLostReply(t *testing.T) {
 	cases := []struct {
 		status  int
@@ -664,8 +672,8 @@ func TestStartStatusBoundaryDecidesRefusalVersusLostReply(t *testing.T) {
 			}
 			continue
 		}
-		if out.reason != "network_error" || f.terminates == 0 || rec.Ref != "ut-att:0:ab-1700000000" {
-			t.Fatalf("status %d: want lost-reply (network_error, terminate, Ref kept), got %+v terminates=%d Ref=%q", tc.status, out, f.terminates, rec.Ref)
+		if out.reason != "outcome_unknown" || f.terminates == 0 || rec.Ref != "ut-att:0:ab-1700000000" {
+			t.Fatalf("status %d: want lost-reply (outcome_unknown, terminate, Ref kept), got %+v terminates=%d Ref=%q", tc.status, out, f.terminates, rec.Ref)
 		}
 	}
 }

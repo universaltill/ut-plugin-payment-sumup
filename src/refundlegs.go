@@ -102,9 +102,6 @@ func refundLegs(api sumupAPI, merchantCode string, kv kvStore, p eventPayload) (
 	if !real {
 		return legs[0].Ref, "" // nothing real was charged: nothing to send back
 	}
-	if (api == nil || strings.TrimSpace(merchantCode) == "") && openHere(kv, p.EventID) {
-		return "", declineRefundUnknown // it cannot be looked up now
-	}
 	if api == nil {
 		return "", "no_api_key"
 	}
@@ -183,6 +180,12 @@ func refundLegs(api sumupAPI, merchantCode string, kv kvStore, p eventPayload) (
 			save()
 			logf("sumup: REFUNDED %d on %s", l.Amount, maskRef(l.Ref))
 			continue
+		}
+		if !sumupAnswers(api, transactionPath(merchantCode, l.Ref)) {
+			if doneBefore(len(legs)) {
+				return "", declineRefundPartial
+			}
+			return "", declineRefundNotSent
 		}
 		rec.Legs[i].At = p.Now
 		rec.Legs[i].State = "sending"
