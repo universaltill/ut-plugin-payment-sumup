@@ -308,3 +308,56 @@ func TestNextPageForms(t *testing.T) {
 		}
 	}
 }
+
+// No lookup of an unproven try starts when the gate has no time left.
+func TestUnprovenLookupsStayInsideTheGate(t *testing.T) {
+	clk, f, kv := newWorld()
+	putAttempt(kv, attemptEntry{ID: "a", Unproven: []string{"ctx-old"}})
+	looks := 0
+	f.onCall = func(m, p string) {
+		if strings.Contains(p, "ctx-old") {
+			looks++
+		}
+	}
+	c := newReaderCharger(f, kv, "a")
+	c.start = clk.t.Add(-hardDeadline)
+	c.run()
+	if looks != 0 {
+		t.Errorf("%d lookups after the gate's end", looks)
+	}
+}
+
+// Go: when the inference cannot be written down, nothing is sent.
+func TestGoSendsNothingWithoutTheRecord(t *testing.T) {
+	broken := false
+	kv := failingKV{memKV{}, &broken}
+	clk := &fakeClock{t: time.Unix(sentUnix, 0)}
+	putAttempt(kv, attemptEntry{ID: "a", Ref: goPrefix + "a-1", Seq: 1, At: sentUnix - 600})
+	broken = true
+	posts := 0
+	api := apiFunc(func(m, p string, b []byte) ([]byte, int, bool) {
+		switch {
+		case m == "POST":
+			posts++
+			return []byte(`{"data":{"transaction_code":"T"}}`), 200, true
+		case strings.HasSuffix(p, "/status"):
+			return []byte(`{"data":{"status":"ONLINE","state":"IDLE"}}`), 200, true
+		}
+		return nil, 404, true
+	})
+	g := &goCharge{api: api, clk: clk, kv: kv, affiliateKey: "k", merchantCode: "M", readerID: "r", requestID: "a", currency: "GBP", amount: 100, start: clk.t}
+	if out := g.run(); out.reason != "outcome_unknown" || posts != 0 {
+		t.Errorf("%+v posts=%d", out, posts)
+	}
+}
+
+// A refund that SumUp shows without an amount counts as unbooked for any amount.
+func TestRefundWithoutAmountIsUnbooked(t *testing.T) {
+	st := refundsOf(memKV{}, linkStore{blobs: newFakeBlobs()})
+	if !st.unbooked(txView{ok: true, refunds: []refundSeen{{}}}, "txn-1", "e", 500) {
+		t.Error("a refund without an amount was not counted")
+	}
+	if st.unbooked(txView{ok: true, refunds: []refundSeen{{minor: 300}}}, "txn-1", "e", 500) {
+		t.Error("a refund of another amount was counted")
+	}
+}

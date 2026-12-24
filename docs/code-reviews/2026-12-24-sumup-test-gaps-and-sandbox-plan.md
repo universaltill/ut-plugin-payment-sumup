@@ -93,5 +93,9 @@ The reviewer's tests are in `src/review36_test.go`; all failed before the fixes 
 | L4: `minor_unit` is not in SumUp's create-checkout schema | Noted in the sandbox plan |
 | Reviewer test: the same refund id run twice at once sent twice | `sendOnce` reads its own record again after the GET and sends nothing if it changed |
 
+Checked after the fixes: build, `validate.sh`, `-race`, version-bump test. 20 mutations of the new code: 17 killed; the 3
+survivors are killed by `TestUnprovenLookupsStayInsideTheGate`, `TestGoSendsNothingWithoutTheRecord` and
+`TestRefundWithoutAmountIsUnbooked`, each checked alone.
+
 Not changed: SumUp documents no way to stop a Go payment, so L2 applies to the Solo reader only.
 
