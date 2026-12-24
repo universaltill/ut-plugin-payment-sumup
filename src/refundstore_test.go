@@ -24,21 +24,21 @@ type shopRefund struct {
 // call refuses more than what is left, the transaction shows REFUND events,
 // the history shows refunded_amount.
 type shopSumUp struct {
-	captured    map[string]int64
-	refunds     map[string][]shopRefund
-	now         int64
-	posts       int
-	lose        int  // the next N refund requests get no answer
-	loseUnsent  bool // ... and never reached SumUp
-	pending     bool // new refunds stay REFUND_PENDING
-	hideEvents  bool
-	noHistory   bool
-	rows        bool                             // refunds are own history rows of -amount, no events (sandbox 2026-11-17)
-	refunded    string                           // what refunded_amount says instead of the truth; "-" = no such field
-	row         func(i int, r shopRefund) string // another REFUND row
-	unreadable  bool                             // the transaction answers 500
-	onPost      func()
-	beforeReply func()
+	captured   map[string]int64
+	refunds    map[string][]shopRefund
+	now        int64
+	posts      int
+	lose       int  // the next N refund requests get no answer
+	loseUnsent bool // ... and never reached SumUp
+	pending    bool // new refunds stay REFUND_PENDING
+	hideEvents bool
+	noHistory  bool
+	rows       bool                             // refunds are own history rows of -amount, no events (sandbox 2026-11-17)
+	refunded   string                           // what refunded_amount says instead of the truth; "-" = no such field
+	row        func(i int, r shopRefund) string // another REFUND row
+	unreadable bool                             // the transaction answers 500
+	onPost     func()
+	onGet      func() // runs once, during the next read
 }
 
 func newShop() *shopSumUp {
@@ -84,6 +84,10 @@ func (s *shopSumUp) call(method, path string, body []byte) ([]byte, int, bool) {
 		}
 		s.refunds[ref] = append(s.refunds[ref], shopRefund{b.Amount, s.now, st})
 		return nil, 201, !lose
+	}
+	if f := s.onGet; f != nil {
+		s.onGet = nil
+		f()
 	}
 	u, _ := url.Parse(path)
 	if strings.HasSuffix(u.Path, "/history") {
@@ -670,4 +674,22 @@ func TestBothOldListsAreRead(t *testing.T) {
 			t.Errorf("%v", got)
 		}
 	}
+}
+
+// The other refund starts, and loses its reply, after this one has looked for
+// open refunds and before it has stored its own record. Only the second look in
+// sendOnce can see it.
+func TestRefundStartedBetweenLookAndRecordIsSeen(t *testing.T) {
+	bothShapes(t, func(w *till) {
+		w.s.hideEvents, w.s.lose = true, 1
+		other := ""
+		w.s.onGet = func() { other = w.refund("e2", 500) }
+		w.want("e1", 500, declineRefundNotSent, 1, 500)
+		if other != declineRefundUnknown {
+			t.Errorf("legs=%v: the other refund: %q", w.legs, other)
+		}
+		if l := refundsOf(w.kv, w.links).load(); len(l) != 1 || l[0].ID != "e2" {
+			t.Errorf("legs=%v: only the refund that was sent stays on record: %+v", w.legs, l)
+		}
+	})
 }

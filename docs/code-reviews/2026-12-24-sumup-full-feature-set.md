@@ -100,7 +100,9 @@ lost reply was then not full for SumUp and could pay twice (red: 2500 for 1250).
 (`TestWholeForTheTillIsNotWholeForSumUp`).
 
 The codes were checked against the source of till v0.45.0 and of universal-till PR 3128, not in a running till.
-35 mutations of the new rules were tried; each one fails a test. After the third review 41 more, with the same result.
+**Correction (2026-12-24, after the merge):** this record said that 76 mutations of the new rules each fail a test. That was
+wrong: they ran in an incomplete copy of the repo, where one unrelated test always failed, so every one looked "killed".
+See `2026-12-24-sumup-test-gaps-and-sandbox-plan.md` for the repeated check.
 
 ## Third independent review (2026-12-24, of 809678a) and till review
 
@@ -114,6 +116,8 @@ The codes were checked against the source of till v0.45.0 and of universal-till 
 | Till: a blocked new refund was unknown, an endless loop of locked sales on v0.45.0 | `refund_not_sent` if that id was never sent | `TestBlockedNewRefundFreesTheSaleButNotTheOpenOne` |
 
 This replaces what the second review's table says about 24 hours (`TestOpenPartEndsOnlyWithProof` is gone).
+
+Step by step: `docs/sandbox-test-plan.md`.
 
 **To prove in the sandbox:** what a part refund looks like afterwards: `refunded_amount`, `events` and `transaction_events`
 of the payment, and the REFUND row in the history (its `transaction_code`, sign of the amount, status, time). If the row
