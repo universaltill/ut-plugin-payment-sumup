@@ -137,3 +137,76 @@ func TestNotChargedIsABooleanOnlyWhenProven(t *testing.T) {
 		t.Errorf("%v", m)
 	}
 }
+
+// Every code that frees a locked sale is held back while a try is unproven.
+func TestEveryVerdictIsHeldBack(t *testing.T) {
+	for code := range verdictCodes {
+		kv := memKV{}
+		putAttempt(kv, attemptEntry{ID: "a", Unproven: []string{"cl-0"}})
+		if out := finishSale(kv, "a", readerOutcome{reason: code, notCharged: true}); out.reason != "outcome_unknown" || out.notCharged {
+			t.Errorf("%s: %+v", code, out)
+		}
+	}
+	for _, code := range []string{"cancelled", "cancelled_on_terminal", "declined", "card_declined", "insufficient_funds", "expired_card", "pin_required", "reader_timeout", "payment_failed"} {
+		if !verdictCodes[code] {
+			t.Errorf("%s is missing", code)
+		}
+	}
+	kv := memKV{}
+	putAttempt(kv, attemptEntry{ID: "a", Unproven: []string{"cl-0"}})
+	if got := earlyCode(kv, linkStore{}, event{ID: "a", Type: "payment.sumup.authorize"}, "network_error"); got != "outcome_unknown" {
+		t.Errorf("early code beside an unproven try: %s", got)
+	}
+}
+
+// not_charged on each way SumUp shows a try over.
+func TestEachProvenEndSaysNotCharged(t *testing.T) {
+	clk, f, kv := newWorld() // a refused card while we wait
+	f.declineAt = 5 * time.Second
+	if out := runReader(t, newReaderCharger(f, kv, "a"), clk); out.approved || !out.notCharged {
+		t.Errorf("refused card: %+v", out)
+	}
+	clk, f, kv = newWorld() // Cancel on the till, SumUp confirms it
+	f.terminateFails = true
+	c := newCapsCharger(f, kv, "a", 165*time.Second)
+	f.onCall = func(m, p string) {
+		if m == "POST" && strings.HasSuffix(p, "/checkout") {
+			markCancel(kv, "a", clk.t.Unix())
+		}
+	}
+	if out := runWait(t, c, clk); out.reason != "cancelled" || !out.notCharged {
+		t.Errorf("cancel: %+v", out)
+	}
+	// Go: a FAILED payment.
+	api := apiFunc(func(m, p string, b []byte) ([]byte, int, bool) {
+		switch {
+		case m == "POST":
+			return []byte(`{"data":{"transaction_code":"TG"}}`), 200, true
+		case strings.HasSuffix(p, "/status"):
+			return []byte(`{"data":{"status":"ONLINE","state":"IDLE"}}`), 200, true
+		case strings.Contains(p, "/transactions"):
+			return []byte(`{"items":[{"id":"u","status":"FAILED"}]}`), 200, true
+		}
+		return nil, 404, true
+	})
+	gclk := &fakeClock{t: time.Unix(sentUnix, 0)}
+	g := &goCharge{api: api, clk: gclk, kv: memKV{}, affiliateKey: "k", merchantCode: "M", readerID: "r", requestID: "g", currency: "GBP", amount: 100, start: gclk.t}
+	if out := g.run(); out.reason != "payment_failed" || !out.notCharged {
+		t.Errorf("go: %+v", out)
+	}
+}
+
+// The inference at the first look of a Pay (the end was seen a minute ago).
+func TestInferredEndAtTheFirstLook(t *testing.T) {
+	clk, f, kv := newWorld()
+	f.getCheckoutBad = true
+	runWait(t, newCapsCharger(f, kv, "a", 165*time.Second), clk)
+	runWait(t, newCapsCharger(f, kv, "a", 0), clk) // sees it over
+	clk.sleep(70 * time.Second)
+	if out := runWait(t, newCapsCharger(f, kv, "a", 0), clk); out.reason != "outcome_unknown" {
+		t.Fatalf("%+v", out)
+	}
+	if rec, _ := findAttempt(kv, "a"); len(rec.Unproven) != 1 || rec.Ref != "" {
+		t.Errorf("record: %+v", rec)
+	}
+}

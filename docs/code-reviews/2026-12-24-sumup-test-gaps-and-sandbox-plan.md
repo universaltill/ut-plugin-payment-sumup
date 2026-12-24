@@ -63,4 +63,15 @@ complete copy, with the unchanged code passing first: 81 mutations, 55 killed, 2
   the rules were right, only not held by a test.
 - `docs/sandbox-test-plan.md`. Its shell code was run against a local stand-in, not against SumUp.
 
-@@MUT@@
+Mutation check, in a complete copy, the unchanged code passing first:
+
+- Refund rules: 100 mutations, 7 of them no longer apply (old `adopt`). 89 killed, 4 survive, none of them changes an
+  answer. Two: a refund that was made cannot sit beside a refund of the whole payment, so `alone` and `voidBeside` never
+  meet one. Two as before: a refund of all that SumUp took is safe through SumUp's own limit; a status answer without
+  an amount is "pending" in both cases.
+- Pay again and `not_charged`: 27 mutations, 21 killed. The 6 survivors are killed by tests added after the run
+  (`TestEveryVerdictIsHeldBack`, `TestEachProvenEndSaysNotCharged`, `TestInferredEndAtTheFirstLook`); each was checked alone.
+
+Run in the till's real plugin runtime (universal-till, scratch test): offline, reply lost (unknown), a new refund of the
+same amount (`refund_not_sent`), the lost one repeated (approved), the new one (sent), a second lost one, `closed_refunds`
+"refunded" (the new one is sent), its repeat (answered from the record, no call).
