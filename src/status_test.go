@@ -53,7 +53,7 @@ func TestStatusHook(t *testing.T) {
 			case strings.Contains(p, "/transactions?") && c.txn != "":
 				return []byte(c.txn), 200, true
 			case strings.Contains(p, "/checkout/co") && c.checkout != "":
-				return []byte(`{"data":{"status":"` + c.checkout + `"}}`), 200, true
+				return []byte(`{"data":{"status":"` + c.checkout + `","payment_status":"` + c.checkout + `"}}`), 200, true
 			}
 			return nil, 404, true
 		})

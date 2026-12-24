@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -90,6 +91,26 @@ func (f *fakeBlobs) put(name string, b []byte) error {
 	}
 	f.m[name] = append([]byte(nil), b...)
 	return nil
+}
+
+func (f *fakeBlobs) del(name string) error {
+	if f.deny {
+		return fmt.Errorf("blob: -2")
+	}
+	delete(f.m, name)
+	return nil
+}
+
+func (f *fakeBlobs) list() ([]string, error) {
+	if f.deny {
+		return nil, fmt.Errorf("blob: -2")
+	}
+	out := []string{}
+	for n := range f.m {
+		out = append(out, n)
+	}
+	sort.Strings(out)
+	return out, nil
 }
 
 // refundAPI records SumUp refund calls. answers maps a transaction id to a

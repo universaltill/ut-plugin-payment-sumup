@@ -41,7 +41,7 @@ func TestRefundWithoutADefiniteAnswerIsUnknown(t *testing.T) {
 						t.Errorf("%s amount=%d legs=%v try %d: (%q,%q), want %s", name, amount, legs, try, id, r, declineRefundUnknown)
 					}
 				}
-				if len(loadRefundRecords(kv)) != 1 {
+				if len(refundsOf(kv, links).load()) != 1 {
 					t.Errorf("%s amount=%d legs=%v: the record must stay: %v", name, amount, legs, kv)
 				}
 				want := map[int64]int{500: 1, 1250: 3}[amount]
@@ -112,7 +112,7 @@ func TestNewRefundIDLooksAtEveryPaymentOfTheSale(t *testing.T) {
 	for _, legs := range []bool{false, true} {
 		api := newLedger(0, map[string]int64{"txn-A": 3000, "txn-B": 2000})
 		kv, links := legEnv()
-		saveRefundRecord(kv, refundRecord{ID: "e1", Ref: "txn-B", State: "sending"})
+		refundsOf(kv, links).save(refundRecord{ID: "e1", Ref: "txn-B", State: "sending"})
 		p := lp(2000, "e2", leg("txn-A", 3000, 0, nil), leg("txn-B", 2000, 0, nil))
 		if legs {
 			p = lp(2000, "e2", leg("txn-A", 3000, 0, ra(1000)), leg("txn-B", 2000, 0, ra(1000)))
@@ -154,16 +154,16 @@ func TestOpenRefundWithoutSettingsIsUnknown(t *testing.T) {
 	}
 }
 
-// Eight later refunds must not push an open one out of the record.
+// Later refunds never push a record out.
 func TestOpenRefundRecordIsNotPushedOut(t *testing.T) {
-	kv := memKV{}
-	saveRefundRecord(kv, refundRecord{ID: "open", Ref: "txn-1", State: "sending"})
-	saveRefundRecord(kv, refundRecord{ID: "open-leg", Ref: "a", State: "legs", Legs: []legRecord{{Ref: "a", State: "sending"}}})
+	kv, links := legEnv()
+	refundsOf(kv, links).save(refundRecord{ID: "open", Ref: "txn-1", State: "sending"})
+	refundsOf(kv, links).save(refundRecord{ID: "open-leg", Ref: "a", State: "legs", Legs: []legRecord{{Ref: "a", State: "sending"}}})
 	for i := 0; i < 20; i++ {
-		saveRefundRecord(kv, refundRecord{ID: "d" + string(rune('a'+i)), Ref: "x", State: "done"})
+		refundsOf(kv, links).save(refundRecord{ID: "d" + string(rune('a'+i)), Ref: "x", State: "done"})
 	}
-	l := loadRefundRecords(kv)
-	if len(l) != maxRefundRecords || l[0].ID != "open" || l[1].ID != "open-leg" || l[len(l)-1].ID != "dt" {
+	l := refundsOf(kv, links).load()
+	if len(l) != 22 {
 		t.Fatalf("%+v", l)
 	}
 }
@@ -176,9 +176,9 @@ func provenAt(t *testing.T, events string, others ...refundRecord) string {
 	api := &proofSumUp{postReply: lost, events: events}
 	kv, links := memKV{}, linkStore{blobs: newFakeBlobs()}
 	for _, o := range others {
-		saveRefundRecord(kv, o)
+		refundsOf(kv, links).save(o)
 	}
-	saveRefundRecord(kv, refundRecord{ID: "evt-1", Ref: "txn-1", State: "sending", Amount: 500, At: sentUnix})
+	refundsOf(kv, links).save(refundRecord{ID: "evt-1", Ref: "txn-1", State: "sending", Amount: 500, At: sentUnix})
 	_, r := refundSale(api, testMerchant, kv, links, proofPayload(500))
 	if api.posts != 0 {
 		t.Errorf("%d posts, want none", api.posts)

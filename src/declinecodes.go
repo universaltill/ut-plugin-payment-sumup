@@ -12,6 +12,8 @@ package main
 // question first, and only an answer lets the money request go out. No answer =
 // that request was never made.
 
+import "strings"
+
 const (
 	declineRefundDenied  = "refund_denied"   // SumUp refused it for good (a definite 4xx)
 	declineRefundNotSent = "refund_not_sent" // certain: no refund request left the till
@@ -24,28 +26,18 @@ func sumupAnswers(api sumupAPI, path string) bool {
 }
 
 // safeRefundCode is the last step of every declined refund: only codes on the
-// till's list go out, and none of them while money of this very refund may
-// have moved (an open request) or has moved (a finished leg).
-func safeRefundCode(kv kvStore, eventID, code string) string {
+// till's list go out, and none of them once money of this very refund moved or
+// may have moved.
+func safeRefundCode(st refundStore, eventID, code string) string {
 	switch code {
 	case "", declineRefundPartial, declineRefundUnknown:
 		return code
 	}
-	for _, r := range loadRefundRecords(kv) {
-		if eventID == "" || r.ID != eventID {
-			continue
-		}
-		if r.open() {
-			return declineRefundUnknown
-		}
-		for _, l := range r.Legs {
-			if l.State == "done" {
-				return declineRefundPartial
-			}
-		}
+	if rec, found, err := st.byID(eventID); err != nil || found && rec.started() {
+		return declineRefundUnknown
 	}
 	switch code {
-	case declineRefundDenied, declineRefundNotSent, declineRefundStorage, declineUnknownOriginal, declineTooManyLegs,
+	case declineRefundDenied, declineRefundNotSent, declineUnknownOriginal, declineTooManyLegs,
 		declineInvalidRefundAmount, declineNoMerchantCode, "no_api_key", "currency_mismatch":
 		return code
 	case "currency_unknown", "unsupported_currency", "unsupported_decimals":
@@ -62,4 +54,13 @@ func earlySaleCode(kv kvStore, requestID, code string) string {
 		return "outcome_unknown"
 	}
 	return code
+}
+
+// earlyCode is the code of a call that is refused before anything is asked
+// (currency, reader, key): an open request of the same id stays open.
+func earlyCode(kv kvStore, links linkStore, ev event, code string) string {
+	if strings.HasSuffix(ev.Type, ".refund") {
+		return safeRefundCode(refundsOf(kv, links), ev.ID, code)
+	}
+	return earlySaleCode(kv, ev.ID, code)
 }

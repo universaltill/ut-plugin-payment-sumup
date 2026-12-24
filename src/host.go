@@ -24,6 +24,23 @@ type kvStore interface {
 type blobStore interface {
 	get(name string) (data []byte, found bool, err error)
 	put(name string, b []byte) error
+	del(name string) error // no error when there is no such blob
+	list() ([]string, error)
+}
+
+// blobNames reads the host's blob_list answer: [{"name":...,"size":N},...].
+func blobNames(raw []byte) ([]string, error) {
+	var l []struct {
+		Name string `json:"name"`
+	}
+	if err := json.Unmarshal(raw, &l); err != nil {
+		return nil, fmt.Errorf("blob_list: %v", err)
+	}
+	out := make([]string, len(l))
+	for i, e := range l {
+		out[i] = e.Name
+	}
+	return out, nil
 }
 
 // logHook is set by main.go to the host's log_write; tests capture it.
@@ -60,33 +77,47 @@ func readGrow(call func(dst []byte) int32) (string, int32) {
 
 // overflowKV is the plugin's storage with a fallback: a till already at the
 // host's 1,024-key cap cannot create ANY new key, so a write the storage
-// refuses goes to the blob "kv-<key>" and reads look there when storage has
-// nothing. It only ever carries the few fixed keys (last_txn, attempts).
+// refuses goes to the blob "kv2-<key>". That file, when it is there, is the
+// newest value: it is read first and removed by the next write that storage
+// takes. "kv-<key>" is the file of v1.13.0 and older, which was only read when
+// storage had nothing. It only carries the few fixed keys (last_txn, attempts).
 type overflowKV struct {
 	raw   kvStore
 	blobs blobStore
 }
 
-func (o overflowKV) get(k string) string {
-	if v := o.raw.get(k); v != "" {
-		return v
-	}
+func (o overflowKV) file(name string) string {
 	if o.blobs == nil {
 		return ""
 	}
-	b, found, err := o.blobs.get("kv-" + k)
+	b, found, err := o.blobs.get(name)
 	if err != nil || !found {
 		return ""
 	}
 	return string(b)
 }
 
+func (o overflowKV) get(k string) string {
+	return firstNonEmpty(o.file("kv2-"+k), o.raw.get(k), o.file("kv-"+k))
+}
+
+// versions: every stored value of k (v1.13.0 could leave an older one beside
+// the newest).
+func (o overflowKV) versions(k string) []string {
+	return []string{o.file("kv2-" + k), o.raw.get(k), o.file("kv-" + k)}
+}
+
 func (o overflowKV) put(k string, v []byte) error {
 	err := o.raw.put(k, v)
-	if err == nil || o.blobs == nil {
+	if o.blobs == nil {
 		return err
 	}
-	if berr := o.blobs.put("kv-"+k, v); berr != nil {
+	if err == nil {
+		if o.file("kv2-"+k) == "" || o.blobs.del("kv2-"+k) == nil {
+			return nil
+		}
+	}
+	if berr := o.blobs.put("kv2-"+k, v); berr != nil {
 		return fmt.Errorf("storage: %v; blob: %v", err, berr)
 	}
 	return nil

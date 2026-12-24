@@ -63,8 +63,8 @@ func TestRefundWithoutMerchantCodeDeclines(t *testing.T) {
 		api := newLegFake(map[string]int64{"txn-A": 10000})
 		kv, links := legEnv()
 		id, dec := refundSale(api, code, kv, links, lp(1250, "e1", leg("txn-A", 1250, 0, nil)))
-		if id != "" || dec != declineNoMerchantCode || len(api.calls) != 0 || len(loadRefundRecords(kv)) != 0 {
-			t.Fatalf("code %q: id=%q dec=%q calls=%v records=%v", code, id, dec, api.calls, loadRefundRecords(kv))
+		if id != "" || dec != declineNoMerchantCode || len(api.calls) != 0 || len(refundsOf(kv, links).load()) != 0 {
+			t.Fatalf("code %q: id=%q dec=%q calls=%v records=%v", code, id, dec, api.calls, refundsOf(kv, links).load())
 		}
 		// per-leg path too
 		_, dec = refundSale(api, code, kv, links, lp(450, "e2", leg("txn-A", 1250, 0, ra(450))))
@@ -83,14 +83,14 @@ func TestRefundWithoutMerchantCodeDeclines(t *testing.T) {
 // is still answered, and a "sending" one still resends to the same leg on the
 // new endpoint.
 func TestRefundOldRecordStillWorksOnV1(t *testing.T) {
-	api := newLegFake(map[string]int64{"txn-A": 10000})
+	api := newLegFake(map[string]int64{"txn-A": 1250})
 	kv, links := legEnv()
-	saveRefundRecord(kv, refundRecord{ID: "e-old", Ref: "txn-A", State: "done"})
+	refundsOf(kv, links).save(refundRecord{ID: "e-old", Ref: "txn-A", State: "done"})
 	id, dec := refundSale(api, testMerchant, kv, links, lp(1250, "e-old", leg("txn-A", 1250, 0, nil)))
 	if id != "txn-A" || dec != "" || len(api.calls) != 0 {
 		t.Fatalf("done record: %q %q calls=%v", id, dec, api.calls)
 	}
-	saveRefundRecord(kv, refundRecord{ID: "e-old2", Ref: "txn-A", State: "sending"})
+	refundsOf(kv, links).save(refundRecord{ID: "e-old2", Ref: "txn-A", State: "sending"})
 	id, dec = refundSale(api, testMerchant, kv, links, lp(1250, "e-old2", leg("txn-A", 1250, 0, nil)))
 	if id != "txn-A" || dec != "" || len(api.bodies) != 1 || !strings.Contains(api.bodies[0], "1250") {
 		t.Fatalf("sending record: %q %q bodies=%v", id, dec, api.bodies)

@@ -19,6 +19,7 @@ package main
 import (
 	"encoding/json"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 )
@@ -41,36 +42,58 @@ func transactionPath(merchantCode, txnID string) string {
 	return "/v2.1/merchants/" + url.PathEscape(merchantCode) + "/transactions?id=" + url.QueryEscape(txnID)
 }
 
-// refundEvents reads the REFUND events of a transaction; nil = none or unread.
-func refundEvents(api sumupAPI, merchantCode, txnID string) []refundEventRow {
+// final: the money is on its way back. Of the other statuses only FAILED is an
+// end; PENDING, REFUND_PENDING and any new word are not.
+func (e refundEventRow) final() bool { return e.Status == "REFUNDED" || e.Status == "SUCCESSFUL" }
+
+// txView is what SumUp shows of one payment: its REFUND events but the failed
+// ones. ok = it could be read.
+type txView struct {
+	ok      bool
+	code    string
+	amount  int64 // all that the payment took, tip included; 0 = not shown
+	refunds []refundEventRow
+}
+
+func (t txView) pending() bool {
+	return slices.ContainsFunc(t.refunds, func(e refundEventRow) bool { return !e.final() })
+}
+
+// takes: amount is the whole payment by SumUp's own figure. The till may not
+// know a tip that was given on the reader, and SumUp's limit ("cannot exceed
+// the amount eligible for a refund") only protects a refund of all of it.
+func (t txView) takes(amount int64) bool { return t.ok && t.amount > 0 && amount >= t.amount }
+
+func readTransaction(api sumupAPI, merchantCode, txnID string) txView {
 	body, status, ok := api.call("GET", transactionPath(merchantCode, txnID), nil)
 	if !ok || status < 200 || status >= 300 {
-		return nil
+		return txView{}
 	}
 	var t struct {
+		ID       string           `json:"id"`
+		Code     string           `json:"transaction_code"`
+		Amount   json.RawMessage  `json:"amount"`
 		Events   []refundEventRow `json:"events"`
 		Detailed []refundEventRow `json:"transaction_events"`
 	}
-	if json.Unmarshal(body, &t) != nil {
-		return nil
+	if json.Unmarshal(body, &t) != nil || t.ID != txnID {
+		return txView{}
 	}
 	pick := func(rows []refundEventRow) (out []refundEventRow) {
 		for _, e := range rows {
-			if firstNonEmpty(e.Type, e.EventType) != "REFUND" {
-				continue
-			}
-			switch e.Status {
-			case "REFUNDED", "SUCCESSFUL", "REFUND_PENDING":
+			if firstNonEmpty(e.Type, e.EventType) == "REFUND" && e.Status != "FAILED" {
 				out = append(out, e)
 			}
 		}
 		return out
 	}
 	// The two lists describe the same events: never add them up.
-	if out := pick(t.Events); len(out) > 0 {
-		return out
+	v := txView{ok: true, code: t.Code, refunds: pick(t.Events)}
+	v.amount, _ = rawMinor(t.Amount)
+	if len(v.refunds) == 0 {
+		v.refunds = pick(t.Detailed)
 	}
-	return pick(t.Detailed)
+	return v
 }
 
 func near(at, sentAt int64) bool {
@@ -81,29 +104,21 @@ func near(at, sentAt int64) bool {
 // payment and amount around the same time. claimed are the events already
 // matched to one of them; open means that one of them has no event yet, so an
 // event we find could be its own.
-func rivals(kv kvStore, eventID, ref string, amount, sentAt int64) (claimed map[int64]bool, open bool) {
-	claimed = map[int64]bool{}
-	see := func(amt, at, ev int64) {
-		switch {
-		case ev != 0:
-			claimed[ev] = true
-		case at == 0 && (amt == 0 || amt == amount):
-			open = true // from before v1.14.0: no time kept, no amount for a whole refund
-		case amt == amount && near(at, sentAt):
-			open = true
-		}
+func rivals(st refundStore, eventID, ref string, amount, sentAt int64) (claimed map[int64]bool, open bool) {
+	parts, err := st.on(ref, eventID)
+	if err != nil {
+		return nil, true
 	}
-	for _, r := range loadRefundRecords(kv) {
-		if r.ID == eventID {
-			continue
-		}
-		if len(r.Legs) == 0 && r.Ref == ref {
-			see(r.Amount, r.At, r.Ev)
-		}
-		for _, l := range r.Legs {
-			if l.Ref == ref && l.State != "" {
-				see(l.Amount, l.At, l.Ev)
-			}
+	claimed = map[int64]bool{}
+	for _, p := range parts {
+		switch l := p.get(); {
+		case l.State == refundVoid:
+		case l.Ev != 0:
+			claimed[l.Ev] = true
+		case l.At == 0 && (l.Amount == 0 || l.Amount == amount):
+			open = true // from before v1.14.0: no time kept, no amount for a whole refund
+		case l.Amount == amount && near(l.At, sentAt):
+			open = true
 		}
 	}
 	return claimed, open
@@ -112,22 +127,22 @@ func rivals(kv kvStore, eventID, ref string, amount, sentAt int64) (claimed map[
 // provenRefund returns the id of the one SumUp event that is this refund.
 // pending: SumUp shows one that may be ours and is not final. sentAt 0 (a
 // record from before v1.14.0) is never proven.
-func provenRefund(api sumupAPI, merchantCode string, kv kvStore, eventID, ref string, amount, sentAt int64) (ev int64, ok, pending bool) {
+func provenRefund(st refundStore, tx txView, eventID, ref string, amount, sentAt int64) (ev int64, ok, pending bool) {
 	if sentAt == 0 {
 		return 0, false, false
 	}
-	claimed, open := rivals(kv, eventID, ref, amount, sentAt)
+	claimed, open := rivals(st, eventID, ref, amount, sentAt)
 	if open {
 		return 0, false, false
 	}
 	var found []int64
-	for _, e := range refundEvents(api, merchantCode, ref) {
+	for _, e := range tx.refunds {
 		minor, ok := rawMinor(e.Amount)
 		at, err := time.Parse(time.RFC3339Nano, e.Timestamp)
 		if !ok || err != nil || minor != amount || !near(at.Unix(), sentAt) || claimed[e.ID] {
 			continue
 		}
-		if e.Status == "REFUND_PENDING" {
+		if !e.final() {
 			return 0, false, true
 		}
 		found = append(found, e.ID)
@@ -138,22 +153,28 @@ func provenRefund(api sumupAPI, merchantCode string, kv kvStore, eventID, ref st
 	return found[0], true, false
 }
 
-// settleRefund answers a retry of a refund that is on record as "sending".
-// full: the refund is all that the payment took.
-func settleRefund(api sumupAPI, merchantCode string, kv kvStore, eventID, ref string, amount, sentAt int64, full bool) (ev int64, done bool, reason string) {
-	ev, ok, pending := provenRefund(api, merchantCode, kv, eventID, ref, amount, sentAt)
-	if ok {
-		return ev, true, ""
+// settleRefund answers a retry of a refund that is on record as open. full: the
+// refund is all that the payment took. never: proven that it did not go
+// through, so it may be sent again. Neither = not known.
+func settleRefund(api sumupAPI, merchantCode string, st refundStore, eventID, ref string, amount, sentAt, seen, now int64, full bool) (ev int64, done, never bool) {
+	tx := readTransaction(api, merchantCode, ref)
+	ev, ok, pending := provenRefund(st, tx, eventID, ref, amount, sentAt)
+	switch {
+	case ok:
+		return ev, true, false
+	case pending || tx.pending():
+		return 0, false, false
+	case !full || !tx.takes(amount):
+		return 0, false, st.notRefunded(api, merchantCode, tx, ref, max(sentAt, seen), now)
 	}
-	if !full || pending {
-		return 0, false, declineRefundUnknown
-	}
-	if r := sendRefund(api, merchantCode, ref, amount); r.done || r.nothingLeft {
-		return 0, true, ""
+	r := sendRefund(api, merchantCode, ref, amount)
+	if r.done || r.nothingLeft {
+		st.closeBeside(ref, eventID, amount, r.done)
+		return 0, true, false
 	}
 	// Lost again, or refused but not because the money is already back: that
 	// says nothing about the first request.
-	return 0, false, declineRefundUnknown
+	return 0, false, false
 }
 
 // nothingLeft reads SumUp's 422 {"errors":[{"code":"INVALID_AMOUNT",

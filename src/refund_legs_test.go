@@ -23,7 +23,7 @@ func newLegFake(captured map[string]int64) *legFake {
 
 func (f *legFake) call(method, path string, body []byte) ([]byte, int, bool) {
 	if method != "POST" {
-		return nil, 404, true // the look before a refund: SumUp answers
+		return f.show(path)
 	}
 	txn, _ := refundTxnFromPath(path)
 	f.calls = append(f.calls, txn)
@@ -97,7 +97,7 @@ func TestLegsTwoLegsEachOwnAmount(t *testing.T) {
 	if fmt.Sprint(api.calls) != "[txn-A txn-B]" || api.bodies[0] != `{"amount":3000}` || api.bodies[1] != `{"amount":2000}` {
 		t.Fatalf("calls=%v bodies=%v", api.calls, api.bodies)
 	}
-	if rec := loadRefundRecords(kv); len(rec) != 1 || rec[0].State != "done" || rec[0].Ref != "txn-A" || len(rec[0].Legs) != 2 {
+	if rec := refundsOf(kv, links).load(); len(rec) != 1 || rec[0].State != "done" || rec[0].Ref != "txn-A" || len(rec[0].Legs) != 2 {
 		t.Fatalf("record %+v", rec)
 	}
 }
@@ -144,7 +144,7 @@ func TestLegsDefiniteFailureFirstLegStartsFresh(t *testing.T) {
 	if dec != declineRefundDenied {
 		t.Fatalf("dec=%q, want refund_denied", dec)
 	}
-	if rec := loadRefundRecords(kv); len(rec) != 0 {
+	if rec := refundsOf(kv, links).load(); len(rec) != 0 {
 		t.Fatalf("record left behind: %+v", rec)
 	}
 	if len(api.calls) != 1 {
@@ -184,7 +184,7 @@ func TestLegsSendingPartialUnknown(t *testing.T) {
 	}
 }
 
-func TestLegsRecordBoundedAndLegacyReadable(t *testing.T) {
+func TestLegsRecordKeptAndLegacyReadable(t *testing.T) {
 	api := newLegFake(map[string]int64{"txn-A": 1 << 30, "txn-B": 1 << 30})
 	kv, links := legEnv()
 	for i := 1; i <= 9; i++ {
@@ -193,9 +193,9 @@ func TestLegsRecordBoundedAndLegacyReadable(t *testing.T) {
 			t.Fatalf("event %d: %q", i, dec)
 		}
 	}
-	rec := loadRefundRecords(kv)
-	if len(rec) != maxRefundRecords || rec[0].ID != "evt-2" || rec[len(rec)-1].ID != "evt-9" {
-		t.Fatalf("records %d first=%s", len(rec), rec[0].ID)
+	rec := refundsOf(kv, links).load()
+	if len(rec) != 9 {
+		t.Fatalf("records %d, want all 9", len(rec))
 	}
 
 	// a v1.6.0 record
@@ -222,16 +222,17 @@ func TestLegsRecordBoundedAndLegacyReadable(t *testing.T) {
 
 func TestLegsRecordFitsHostCap(t *testing.T) {
 	kv := newCapKV()
-	for e := 0; e < maxRefundRecords; e++ {
+	links := linkStore{blobs: newFakeBlobs()}
+	for e := 0; e < 20; e++ {
 		id := fmt.Sprintf("%0145d", e)
 		rec := refundRecord{ID: id, Ref: "ut-" + strings.Repeat("r", 77), State: "legs"}
 		for i := 0; i < maxRefundLegs; i++ {
 			rec.Legs = append(rec.Legs, legRecord{Ref: "ut-" + strings.Repeat("x", 77), Amount: 123456789, State: "done"})
 		}
-		saveRefundRecord(kv, rec)
+		refundsOf(kv, links).save(rec)
 	}
-	if got := len(loadRefundRecords(kv)); got != maxRefundRecords {
-		t.Fatalf("stored %d records (put failed?), size %d", got, len(kv.get(refundsKey)))
+	if got := len(refundsOf(kv, links).load()); got != 20 {
+		t.Fatalf("stored %d records (put failed?)", got)
 	}
 }
 

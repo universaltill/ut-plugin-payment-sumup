@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
+	"net/url"
 	"strings"
 	"testing"
 )
@@ -19,6 +21,9 @@ type ledgerSumUp struct {
 }
 
 func (l *ledgerSumUp) call(method, path string, body []byte) ([]byte, int, bool) {
+	if method != "POST" {
+		return l.show(path)
+	}
 	txn, ok := refundTxnFromPath(path)
 	if method != "POST" || !ok {
 		return []byte(`{"message":"unexpected"}`), 400, true
@@ -55,6 +60,16 @@ func refundTxnFromPath(path string) (string, bool) {
 }
 
 const testMerchant = "MCODE"
+
+// show is the payment as SumUp shows it: no refund events (seen on 2026-11-17).
+func (l *ledgerSumUp) show(path string) ([]byte, int, bool) {
+	u, _ := url.Parse(path)
+	ref := u.Query().Get("id")
+	if l.captured[ref] == 0 {
+		return nil, 404, true
+	}
+	return []byte(fmt.Sprintf(`{"id":%q,"status":"SUCCESSFUL","amount":%s}`, ref, major(l.captured[ref]))), 200, true
+}
 
 func newLedger(loseReplies int, captured map[string]int64) *ledgerSumUp {
 	return &ledgerSumUp{captured: captured, refunded: map[string]int64{}, loseReplies: loseReplies}
@@ -137,20 +152,5 @@ func TestRefundDefiniteFailureAllowsFreshRetry(t *testing.T) {
 	api.captured["txn-1"] = 1250
 	if _, r := refundSale(api, testMerchant, kv, links, p); r != "" {
 		t.Fatalf("fresh retry declined: %q", r)
-	}
-}
-
-// The record is bounded.
-func TestRefundRecordBounded(t *testing.T) {
-	api := newLedger(0, map[string]int64{"txn-1": 1 << 30})
-	kv, links := memKV{}, linkStore{blobs: newFakeBlobs()}
-	for i := 0; i < 50; i++ {
-		p := retryPayload(100, origPayment{TransactionRef: "txn-1", Amount: 1 << 30})
-		p.EventID = "evt-" + string(rune('a'+i%26)) + string(rune('a'+i/26))
-		refundSale(api, testMerchant, kv, links, p)
-	}
-	var list []json.RawMessage
-	if err := json.Unmarshal([]byte(kv.get(refundsKey)), &list); err != nil || len(list) > maxRefundRecords {
-		t.Fatalf("records = %d (err %v), want <= %d", len(list), err, maxRefundRecords)
 	}
 }

@@ -6,17 +6,21 @@ import (
 	"testing"
 )
 
-// flakyKV fails every put once armed; before that it behaves like capKV.
-type flakyKV struct {
-	*capKV
-	failAfterPuts int // fail once this many puts succeeded; <0 = never
+// faultyBlobs refuses the record writes whose content contains match, from the
+// (after+1)th such write on.
+type faultyBlobs struct {
+	*fakeBlobs
+	match string
+	after int
 }
 
-func (f *flakyKV) put(k string, v []byte) error {
-	if f.failAfterPuts >= 0 && f.capKV.puts >= f.failAfterPuts {
-		f.capKV.failAll = true
+func (f *faultyBlobs) put(name string, b []byte) error {
+	if f.match != "" && strings.HasPrefix(name, "rf-") && strings.Contains(string(b), f.match) {
+		if f.after--; f.after < 0 {
+			return fmt.Errorf("blob: -3")
+		}
 	}
-	return f.capKV.put(k, v)
+	return f.fakeBlobs.put(name, b)
 }
 
 // A refund whose "sending" record cannot be stored must not be sent: a lost
@@ -24,12 +28,11 @@ func (f *flakyKV) put(k string, v []byte) error {
 func TestRefundStorageFailureWholeNotSent(t *testing.T) {
 	api := newLegFake(map[string]int64{"txn-A": 3000})
 	kv := newCapKV()
-	kv.failAll = true
-	links := linkStore{blobs: newFakeBlobs()}
+	links := linkStore{blobs: &faultyBlobs{fakeBlobs: newFakeBlobs(), match: "sending"}}
 	p := eventPayload{Amount: 3000, OriginalSaleID: "s", EventID: "e1",
 		OriginalPayments: []origPayment{leg("txn-A", 3000, 0, nil)}}
 	id, dec := refundSale(api, testMerchant, kv, links, p)
-	if id != "" || dec != declineRefundStorage || len(api.calls) != 0 {
+	if id != "" || dec != declineRefundNotSent || len(api.calls) != 0 {
 		t.Fatalf("id=%q dec=%q calls=%v", id, dec, api.calls)
 	}
 }
@@ -37,20 +40,18 @@ func TestRefundStorageFailureWholeNotSent(t *testing.T) {
 func TestRefundStorageFailureLegsNotSent(t *testing.T) {
 	api := newLegFake(map[string]int64{"txn-A": 3000, "txn-B": 2000})
 	kv := newCapKV()
-	kv.failAll = true
-	links := linkStore{blobs: newFakeBlobs()}
+	links := linkStore{blobs: &faultyBlobs{fakeBlobs: newFakeBlobs(), match: "sending"}}
 	p := lp(5000, "e1", leg("txn-A", 3000, 0, ra(3000)), leg("txn-B", 2000, 0, ra(2000)))
 	id, dec := refundSale(api, testMerchant, kv, links, p)
-	if id != "" || dec != declineRefundStorage || len(api.calls) != 0 {
+	if id != "" || dec != declineRefundNotSent || len(api.calls) != 0 {
 		t.Fatalf("id=%q dec=%q calls=%v", id, dec, api.calls)
 	}
 }
 
 func TestRefundStorageFailureAfterFirstLegIsPartial(t *testing.T) {
 	api := newLegFake(map[string]int64{"txn-A": 3000, "txn-B": 2000})
-	// puts: leg 1 "sending" (1), leg 1 "done" (2); leg 2 "sending" fails.
-	kv := &flakyKV{capKV: newCapKV(), failAfterPuts: 2}
-	links := linkStore{blobs: newFakeBlobs()}
+	kv := newCapKV()
+	links := linkStore{blobs: &faultyBlobs{fakeBlobs: newFakeBlobs(), match: "sending", after: 1}}
 	p := lp(5000, "e1", leg("txn-A", 3000, 0, ra(3000)), leg("txn-B", 2000, 0, ra(2000)))
 	id, dec := refundSale(api, testMerchant, kv, links, p)
 	if id != "" || dec != declineRefundPartial || len(api.calls) != 1 || api.calls[0] != "txn-A" {
@@ -65,14 +66,15 @@ func TestRefundStorageFailureAfterFirstLegIsPartial(t *testing.T) {
 func TestRefundStorageFailureOnLaterCandidateNoFalseApproval(t *testing.T) {
 	api := newLegFake(map[string]int64{"txn-A": 3000, "txn-B": 3000})
 	api.refunded["txn-A"] = 1000 // refunded earlier elsewhere: 2000 left
-	kv := &failMatchKV{capKV: newCapKV(), match: `"ref":"txn-B","state":"sending"`}
-	links := linkStore{blobs: newFakeBlobs()}
+	kv := newCapKV()
+	blobs := &faultyBlobs{fakeBlobs: newFakeBlobs(), match: `"ref":"txn-B","state":"sending"`}
+	links := linkStore{blobs: blobs}
 	p := eventPayload{Amount: 3000, OriginalSaleID: "s", EventID: "e1",
 		OriginalPayments: []origPayment{leg("txn-A", 3000, 0, nil), leg("txn-B", 3000, 0, nil)}}
-	if id, dec := refundSale(api, testMerchant, kv, links, p); id != "" || dec != declineRefundStorage || len(api.calls) != 1 {
+	if id, dec := refundSale(api, testMerchant, kv, links, p); id != "" || dec != declineRefundNotSent || len(api.calls) != 1 {
 		t.Fatalf("first try: id=%q dec=%q calls=%v", id, dec, api.calls)
 	}
-	kv.match = "" // storage back
+	blobs.match = "" // storage back
 	id, dec := refundSale(api, testMerchant, kv, links, p)
 	if dec == "" && api.refunded["txn-B"] != 3000 {
 		t.Fatalf("approved %q with no money moved: refunded=%v calls=%v", id, api.refunded, api.calls)
@@ -80,17 +82,4 @@ func TestRefundStorageFailureOnLaterCandidateNoFalseApproval(t *testing.T) {
 	if dec != "" || id != "txn-B" || api.refunded["txn-B"] != 3000 {
 		t.Fatalf("retry: id=%q dec=%q refunded=%v calls=%v", id, dec, api.refunded, api.calls)
 	}
-}
-
-// failMatchKV fails only the puts whose value contains match ("" = none).
-type failMatchKV struct {
-	*capKV
-	match string
-}
-
-func (f *failMatchKV) put(k string, v []byte) error {
-	if f.match != "" && strings.Contains(string(v), f.match) {
-		return fmt.Errorf("storage_set: -3")
-	}
-	return f.capKV.put(k, v)
 }

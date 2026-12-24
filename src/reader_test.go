@@ -59,7 +59,7 @@ type fakeSumUp struct {
 	expireAt       time.Duration // SumUp ends the checkout by itself, no transaction
 	onCall         func(method, path string)
 	checkoutSays   string // GET checkout status once the reader is done, whatever happened to the payment
-	payStatus      string // GET checkout payment_status; "" = null
+	payStatus      string // GET checkout payment_status; "" = the same as status, "null" = null
 	down           bool   // no connection to SumUp at all
 	posts          int
 }
@@ -134,8 +134,12 @@ func (f *fakeSumUp) call(method, path string, body []byte) ([]byte, int, bool) {
 				if f.checkoutSays != "" && !c.waiting {
 					st = f.checkoutSays
 				}
-				data := map[string]any{"status": st, "client_transaction_id": c.clientTxn, "payment_failure_reason": "free text", "payment_status": nil}
-				if f.payStatus != "" {
+				data := map[string]any{"status": st, "client_transaction_id": c.clientTxn, "payment_failure_reason": "free text", "payment_status": st}
+				switch f.payStatus {
+				case "":
+				case "null":
+					data["payment_status"] = nil
+				default:
 					data["payment_status"] = f.payStatus
 				}
 				b, _ := json.Marshal(map[string]any{"data": data})

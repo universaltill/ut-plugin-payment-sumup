@@ -13,7 +13,7 @@ import (
 
 // tillRefusals is the part of the till's list this plugin uses.
 var tillRefusals = map[string]bool{
-	"refund_denied": true, "refund_not_sent": true, "refund_storage_error": true, "unknown_original_payment": true,
+	"refund_denied": true, "refund_not_sent": true, "unknown_original_payment": true,
 	"too_many_original_payments": true, "invalid_refund_amount": true, "currency_mismatch": true, "no_api_key": true, "no_merchant_code": true,
 }
 
@@ -29,7 +29,7 @@ func TestDefiniteRefusalIsRefundDenied(t *testing.T) {
 				p = perLeg(p)
 			}
 			lines := captureLog(t)
-			if _, r := refundSale(api, testMerchant, kv, links, p); r != "refund_denied" || len(loadRefundRecords(kv)) != 0 {
+			if _, r := refundSale(api, testMerchant, kv, links, p); r != "refund_denied" || len(refundsOf(kv, links).load()) != 0 {
 				t.Errorf("%d legs=%v: %q %v", st, legs, r, kv)
 			}
 			if l := strings.Join(*lines, "\n"); !strings.Contains(l, "SOME_CODE") || strings.Contains(l, "free text") {
@@ -57,7 +57,7 @@ func TestRefundOfflineIsNotSent(t *testing.T) {
 			if legs {
 				p = perLeg(p)
 			}
-			if _, r := refundSale(api, testMerchant, kv, links, p); r != "refund_not_sent" || posts != 0 || len(loadRefundRecords(kv)) != 0 {
+			if _, r := refundSale(api, testMerchant, kv, links, p); r != "refund_not_sent" || posts != 0 || len(refundsOf(kv, links).load()) != 0 {
 				t.Errorf("legs=%v id=%q: %q posts=%d %v", legs, id, r, posts, kv)
 			}
 		}
@@ -75,7 +75,7 @@ func TestOfflineRepeatOfAnOpenRefundIsUnknown(t *testing.T) {
 				p = perLeg(p)
 			}
 			refundSale(&proofSumUp{postReply: lost, events: "[]"}, testMerchant, kv, links, p)
-			if _, r := refundSale(down, testMerchant, kv, links, p); r != declineRefundUnknown || len(loadRefundRecords(kv)) != 1 {
+			if _, r := refundSale(down, testMerchant, kv, links, p); r != declineRefundUnknown || len(refundsOf(kv, links).load()) != 1 {
 				t.Errorf("%d legs=%v: %q", amount, legs, r)
 			}
 		}
@@ -99,7 +99,7 @@ func TestOfflineBeforeTheSecondLeg(t *testing.T) {
 	if _, r := refundSale(api, testMerchant, kv, links, p); r != declineRefundPartial {
 		t.Fatalf("%q", r)
 	}
-	if _, r := refundSale(nil, testMerchant, kv, links, p); r != declineRefundPartial { // the key is gone meanwhile
+	if _, r := refundSale(nil, testMerchant, kv, links, p); r != declineRefundUnknown { // the key is gone meanwhile
 		t.Fatalf("money moved, no key: %q", r)
 	}
 	down = false
@@ -110,23 +110,23 @@ func TestOfflineBeforeTheSecondLeg(t *testing.T) {
 
 // Whatever a path produces, the till gets a listed code or "unknown".
 func TestSafeRefundCode(t *testing.T) {
-	kv := memKV{}
-	saveRefundRecord(kv, refundRecord{ID: "open", Ref: "t", State: "sending"})
-	saveRefundRecord(kv, refundRecord{ID: "part", Ref: "a", State: "legs", Legs: []legRecord{{Ref: "a", State: "done"}, {Ref: "b"}}})
+	kv, links := legEnv()
+	refundsOf(kv, links).save(refundRecord{ID: "open", Ref: "t", State: "sending"})
+	refundsOf(kv, links).save(refundRecord{ID: "part", Ref: "a", State: "legs", Legs: []legRecord{{Ref: "a", State: "done"}, {Ref: "b"}}})
 	for _, c := range []struct{ id, in, want string }{
 		{"new", "", ""},
 		{"new", "currency_unknown", "refund_not_sent"}, {"new", "unsupported_currency", "refund_not_sent"}, {"new", "unsupported_decimals", "refund_not_sent"},
 		{"new", "refund_failed", declineRefundUnknown}, {"new", "network_error", declineRefundUnknown}, {"new", "Anything SumUp says", declineRefundUnknown},
 		{"new", declineRefundPartial, declineRefundPartial}, {"new", declineRefundUnknown, declineRefundUnknown},
 		{"open", "currency_mismatch", declineRefundUnknown}, {"open", "invalid_refund_amount", declineRefundUnknown}, {"open", "", ""},
-		{"part", "no_merchant_code", declineRefundPartial}, {"part", declineRefundUnknown, declineRefundUnknown},
+		{"part", "no_merchant_code", declineRefundUnknown}, {"part", declineRefundUnknown, declineRefundUnknown},
 	} {
-		if got := safeRefundCode(kv, c.id, c.in); got != c.want {
+		if got := safeRefundCode(refundsOf(kv, links), c.id, c.in); got != c.want {
 			t.Errorf("%s %q: %q want %q", c.id, c.in, got, c.want)
 		}
 	}
 	for code := range tillRefusals {
-		if got := safeRefundCode(kv, "new", code); got != code {
+		if got := safeRefundCode(refundsOf(kv, links), "new", code); got != code {
 			t.Errorf("%s -> %q", code, got)
 		}
 	}

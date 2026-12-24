@@ -140,10 +140,10 @@ const (
 	checkoutGone   = "GONE" // SumUp does not know it, or we have no id
 )
 
-// checkoutStatus: FAILED or CANCELLED only when status says so and
-// payment_status is empty or says the same; any other payment_status (paid,
-// pending, a word we do not know) is OPEN. payment_failure_reason is free text
-// and is not read.
+// checkoutStatus: FAILED or CANCELLED only when status and payment_status both
+// say so. Any other payment_status (paid, pending, a word we do not know, or
+// null: "no payment status is available") is OPEN, however long it lasts: a
+// payment may still show. payment_failure_reason is free text and is not read.
 func (c *readerCharger) checkoutStatus(rec *attemptEntry) string {
 	if rec.Checkout == "" {
 		return checkoutGone
@@ -172,7 +172,7 @@ func (c *readerCharger) checkoutStatus(rec *attemptEntry) string {
 		return checkoutOpen
 	}
 	switch strings.ToUpper(r.Data.Payment) {
-	case "", "FAILED", "CANCELLED":
+	case "FAILED", "CANCELLED":
 		return status
 	}
 	return checkoutOpen

@@ -75,6 +75,12 @@ func blobCommit(h int32) int32
 //go:wasmimport ut blob_get_open
 func blobGetOpen(nPtr, nLen uint32) int32
 
+//go:wasmimport ut blob_delete
+func blobDelete(nPtr, nLen uint32) int32
+
+//go:wasmimport ut blob_list
+func blobList(dstPtr, dstCap uint32) int32
+
 //go:wasmimport ut blob_read
 func blobRead(h int32, dstPtr, dstCap uint32) int32
 
@@ -164,6 +170,34 @@ func (hostStorage) get(key string) string {
 type hostBlobs struct{}
 
 const maxBlobRead = 1 << 20
+
+// del removes a blob; one that is not there is no error.
+func (hostBlobs) del(name string) error {
+	np, nl := ptrOf([]byte(name))
+	if rc := blobDelete(np, nl); rc != 0 && rc != -1 {
+		return fmt.Errorf("blob_delete %q: host code %d", name, rc)
+	}
+	return nil
+}
+
+// list returns the names of all blobs of this plugin.
+func (hostBlobs) list() ([]string, error) {
+	var raw string
+	var n int32
+	for range 3 { // another event may add a file between the two calls
+		raw, n = readGrow(func(dst []byte) int32 {
+			p, c := ptrOf(dst)
+			return blobList(p, c)
+		})
+		if n >= 0 {
+			break
+		}
+	}
+	if n < 0 {
+		return nil, fmt.Errorf("blob_list: host code %d", n)
+	}
+	return blobNames([]byte(raw))
+}
 
 func (hostBlobs) put(name string, b []byte) error {
 	np, nl := ptrOf([]byte(name))
@@ -385,7 +419,7 @@ func main() {
 		var readerDecline string
 		readerID, readerDecline = chooseReader(ev.Payload.ReaderID, setting("sumup_reader_id"))
 		if readerDecline != "" {
-			decline(amount, "", earlySaleCode(pluginKV, ev.ID, readerDecline))
+			decline(amount, "", earlyCode(pluginKV, pluginLinks, ev, readerDecline))
 		}
 	} else {
 		readerID = strings.TrimSpace(setting("sumup_reader_id"))
@@ -400,11 +434,7 @@ func main() {
 	shop := shopContext()
 	currency, currencyDecline := resolveCurrency(savedCurrency, ev.Payload.Currency, shop)
 	if currencyDecline != "" {
-		if strings.HasSuffix(ev.Type, ".refund") {
-			currencyDecline = safeRefundCode(pluginKV, ev.ID, currencyDecline)
-		} else {
-			currencyDecline = earlySaleCode(pluginKV, ev.ID, currencyDecline)
-		}
+		currencyDecline = earlyCode(pluginKV, pluginLinks, ev, currencyDecline)
 		if readerID != "" {
 			decline(amount, declinedCurrency(savedCurrency, ev.Payload.Currency, shop), currencyDecline)
 		}
@@ -432,7 +462,7 @@ func main() {
 	// declines instead of approving (ut-docs#6599).
 	mode, why := authorizeMode(testMode, apiKey, readerID)
 	if why != "" {
-		decline(amount, currency, earlySaleCode(pluginKV, ev.ID, why))
+		decline(amount, currency, earlyCode(pluginKV, pluginLinks, ev, why))
 	}
 	if mode == "demo" {
 		if ok, code := demoAuthorize(amount); ok {
@@ -445,7 +475,7 @@ func main() {
 
 	merchantCode := strings.TrimSpace(setting("sumup_merchant_code"))
 	if merchantCode == "" {
-		decline(amount, currency, earlySaleCode(pluginKV, ev.ID, "no_merchant_code"))
+		decline(amount, currency, earlyCode(pluginKV, pluginLinks, ev, "no_merchant_code"))
 	}
 	affKey, appID := affiliateConfig(setting)
 	// Capabilities (darkgate.go, wiring.go): with the preview off this is

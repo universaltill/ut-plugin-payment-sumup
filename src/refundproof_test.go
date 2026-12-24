@@ -116,7 +116,7 @@ func TestRefundResendRefusedForAnotherReasonIsUnknown(t *testing.T) {
 			if c.done != (r == "") || (!c.done && r != declineRefundUnknown) {
 				t.Errorf("perLeg=%v %d %s: got %q, done=%v", perLeg, c.code, c.body, r, c.done)
 			}
-			if !c.done && len(loadRefundRecords(kv)) != 1 {
+			if !c.done && len(refundsOf(kv, links).load()) != 1 {
 				t.Errorf("perLeg=%v %d: the record must stay: %v", perLeg, c.code, kv)
 			}
 		}
