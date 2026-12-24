@@ -97,6 +97,7 @@ type readerCharger struct {
 	tipRates     []float64 // tip screen on the reader (tips.go); nil = none, as before
 	tipTimeout   int
 	caps         bool          // the capabilities preview is on (readerwait.go)
+	readOnly     bool          // the outcome lookup: never write the attempt record
 	wait         time.Duration // the till's authorize_wait_seconds; 0 = not sent
 }
 
@@ -133,12 +134,16 @@ func isFailed(t *transactionPollEntry) bool {
 // reader prompts for a tip depends on the merchant's own SumUp settings; see
 // README "Tips".
 func (c *readerCharger) run() readerOutcome {
-	if c.caps && cancelAsked(c.kv, c.requestID) {
-		markCancel(c.kv, cancelNone) // a Cancel of an earlier try of this basket
+	if at, asked := cancelledAt(c.kv, c.requestID); asked && c.start.Sub(time.Unix(at, 0)) > cancelMaxAge {
+		c.clearCancel()
 	}
+	defer c.clearCancel() // a Cancel is for one try
 	// 0. A retry of the same tender: settle the earlier checkout first. A
 	// late tap that went through is this sale's payment.
 	if rec, found := findAttempt(c.kv, c.requestID); found && rec.Ref != "" {
+		if c.caps {
+			return c.settleCaps(rec)
+		}
 		if out, done := c.settleEarlier(rec); done {
 			return out
 		}
@@ -150,6 +155,9 @@ func (c *readerCharger) run() readerOutcome {
 
 	if c.affiliateKey == "" {
 		return refusedReader("no_affiliate_key")
+	}
+	if c.caps && cancelAsked(c.kv, c.requestID) {
+		return c.ended("cancelled") // before anything was started
 	}
 
 	// 1. Start the checkout on the reader. foreign_transaction_id (ours,
@@ -186,8 +194,9 @@ func (c *readerCharger) run() readerOutcome {
 	// Record the foreign id BEFORE the call: the host may kill the plugin at
 	// 30 s while SumUp has already taken the checkout and the reply hangs;
 	// the re-tap of Pay must then find and settle it, not start a second one.
+	rec := c.attempt(foreignID, "", startedAt)
 	if foreignID != "" {
-		putAttempt(c.kv, c.attempt(foreignID, "", startedAt))
+		putAttempt(c.kv, rec)
 	}
 	body, status, ok := c.api.call("POST", c.readerPath("checkout"), reqBody)
 	var checkout struct {
@@ -224,10 +233,13 @@ func (c *readerCharger) run() readerOutcome {
 		_, _, reached := c.api.call("POST", c.readerPath("terminate"), nil)
 		if foreignID != "" && c.canCall() {
 			until := c.plan().hard
-			if c.caps {
-				until = c.elapsed() + cancelReads
+			switch {
+			case c.caps && (ok || reached):
+				until = c.elapsed() + endReads
+			case c.caps:
+				until = c.elapsed() + offlineReads
 			}
-			t := c.awaitTransaction(foreignID, "", until)
+			t := c.awaitTransaction(&rec, until)
 			switch {
 			case t != nil && t.Status == "SUCCESSFUL":
 				return paidReader(t)
@@ -244,7 +256,8 @@ func (c *readerCharger) run() readerOutcome {
 		logReaderRefusal(status, code, sumupType)
 		return refusedReader(code)
 	}
-	putAttempt(c.kv, c.attempt(clientTxn, checkoutID, startedAt))
+	rec = c.attempt(clientTxn, checkoutID, startedAt)
+	putAttempt(c.kv, rec)
 
 	// 2. Give the customer the plan's poll time to tap.
 	byCashier := false
@@ -259,7 +272,7 @@ func (c *readerCharger) run() readerOutcome {
 			// SumUp ended the checkout (never started, cancelled on the
 			// reader): no transaction will come.
 			lastCheck = c.elapsed()
-			t = c.checkoutEnd(clientTxn, checkoutID)
+			t = c.checkoutEnd(&rec)
 		}
 		if ok && t != nil {
 			switch {
@@ -277,9 +290,9 @@ func (c *readerCharger) run() readerOutcome {
 	c.api.call("POST", c.readerPath("terminate"), nil)
 	until := c.plan().hard
 	if byCashier {
-		until = min(until, c.elapsed()+cancelReads)
+		until = min(until, c.elapsed()+endReads)
 	}
-	t := c.awaitTransaction(clientTxn, checkoutID, until)
+	t := c.awaitTransaction(&rec, until)
 	switch {
 	case t != nil && t.Status == "SUCCESSFUL":
 		return paidReader(t)
@@ -314,72 +327,49 @@ func (c *readerCharger) lostStart(reached bool) string {
 }
 
 // settleEarlier resolves a retry's earlier checkout. done=false means it
-// can't have charged the customer and a fresh checkout may start.
-//
-// With the preview on it never says so for a checkout that ended without a
-// payment: it reports that end, and only the next Pay starts another one
-// (the till's contract for a retry after outcome_unknown).
+// can't have charged the customer and a fresh checkout may start. Preview off
+// only; settleCaps (readerwait.go) does this with the preview on.
 func (c *readerCharger) settleEarlier(rec attemptEntry) (readerOutcome, bool) {
-	if c.caps && rec.Reader != "" && rec.Reader != c.readerID {
-		on := *c // the cashier picked another reader since
-		on.readerID = rec.Reader
-		c = &on
-	}
 	t, ok := c.lookup(rec.Ref)
 	if !ok {
 		return refusedReader("outcome_unknown"), true
-	}
-	if t == nil {
-		t = c.checkoutEnd(rec.Ref, rec.Checkout)
 	}
 	switch {
 	case t == nil:
 		started := time.Unix(rec.At, 0)
 		if rec.At > 0 && c.clk.now().Sub(started) >= settleWindow && c.readerIdle() {
-			return c.noCharge("reader_timeout")
+			return readerOutcome{}, false
 		}
 		// Too early to tell: make sure the reader is stopped, start nothing.
 		c.api.call("POST", c.readerPath("terminate"), nil)
-		if c.caps {
-			t = c.checkoutEnd(rec.Ref, rec.Checkout)
-		}
 	case t.Status != "SUCCESSFUL" && !isFailed(t):
 		// PENDING: the card is being read; stop the reader and wait for it.
 		c.api.call("POST", c.readerPath("terminate"), nil)
-		t = c.awaitTransaction(rec.Ref, rec.Checkout, min(c.plan().hard, c.elapsed()+hardDeadline))
+		t = c.awaitTransaction(&rec, hardDeadline)
 	}
 	switch {
 	case t != nil && t.Status == "SUCCESSFUL":
 		return paidReader(t), true
 	case isFailed(t):
-		return c.noCharge(c.endCode(t))
+		return readerOutcome{}, false
 	}
 	return refusedReader("outcome_unknown"), true
-}
-
-// noCharge: the earlier checkout ended without a payment. Preview off: a fresh
-// one may start at once (done=false).
-func (c *readerCharger) noCharge(reason string) (readerOutcome, bool) {
-	if c.caps {
-		return c.ended(reason), true
-	}
-	return readerOutcome{}, false
 }
 
 // awaitTransaction re-checks the checkout until it has a final status or until
 // comes (counted from the start, never past the plan's hard end); the last
 // transaction seen (or nil) is returned.
-func (c *readerCharger) awaitTransaction(clientTxn, checkoutID string, until time.Duration) *transactionPollEntry {
+func (c *readerCharger) awaitTransaction(rec *attemptEntry, until time.Duration) *transactionPollEntry {
 	until = min(until, c.plan().hard)
 	var last *transactionPollEntry
 	for {
-		if t, ok := c.lookup(clientTxn); ok && t != nil {
+		if t, ok := c.lookup(rec.Ref); ok && t != nil {
 			last = t
 			if t.Status == "SUCCESSFUL" || isFailed(t) {
 				return t
 			}
 		} else if ok {
-			if t := c.checkoutEnd(clientTxn, checkoutID); t != nil {
+			if t := c.checkoutEnd(rec); t != nil {
 				return t
 			}
 		}

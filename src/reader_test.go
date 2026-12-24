@@ -58,6 +58,8 @@ type fakeSumUp struct {
 	declineAt      time.Duration // the card is refused at this time: FAILED transaction
 	expireAt       time.Duration // SumUp ends the checkout by itself, no transaction
 	onCall         func(method, path string)
+	checkoutSays   string // GET checkout status once the reader is done, whatever happened to the payment
+	payStatus      string // GET checkout payment_status; "" = null
 }
 
 type fakeCheckout struct {
@@ -121,7 +123,14 @@ func (f *fakeSumUp) call(method, path string, body []byte) ([]byte, int, bool) {
 				case c.status == "SUCCESSFUL" || c.status == "FAILED":
 					st = strings.ToLower(c.status)
 				}
-				b, _ := json.Marshal(map[string]any{"data": map[string]string{"status": st, "client_transaction_id": c.clientTxn, "payment_failure_reason": "free text"}})
+				if f.checkoutSays != "" && !c.waiting {
+					st = f.checkoutSays
+				}
+				data := map[string]any{"status": st, "client_transaction_id": c.clientTxn, "payment_failure_reason": "free text", "payment_status": nil}
+				if f.payStatus != "" {
+					data["payment_status"] = f.payStatus
+				}
+				b, _ := json.Marshal(map[string]any{"data": data})
 				return b, 200, true
 			}
 		}

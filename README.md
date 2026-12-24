@@ -122,10 +122,15 @@ refund call has no idempotency key, so a refund sent for an event id is
 recorded (last 8) and a repeat is answered from it (v1.6.0, ut-docs#6598).
 After a lost reply a retry first reads the transaction's refund events
 (v1.14.0, ut-docs#8554): exactly one refund of this amount at that moment means
-that ours went through. Without that proof a partial refund declines
+that ours went through (one that is still `REFUND_PENDING` does not count).
+Without that proof a partial refund declines
 `refund_outcome_unknown` (check the SumUp dashboard); a full refund is sent
 again, and a refusal counts as "already refunded" only when SumUp says that
-nothing is left. If that record cannot be
+nothing is left. Every refund request without a definite answer (no reply, 5xx,
+3xx, 408) declines `refund_outcome_unknown`, never `network_error`: the till
+would take that for "nothing sent" and start a new refund. The plugin cannot
+tell a shop that was offline from a lost reply, so both end this way. While a
+refund on a payment has no answer, no other refund is sent on that payment. If that record cannot be
 written, nothing is sent to SumUp and the refund declines
 `refund_storage_error` (`refund_partial` when an earlier leg of a split refund
 already went through); retry it once storage works (v1.9.2, ut-docs#6650).
@@ -145,7 +150,7 @@ order, and never chooses a transaction itself. Nothing is sent unless the whole
 allocation is valid: a missing or non-positive amount, an amount above the
 leg's amount plus tip, a total that differs from the refund, or a missing
 reference declines `invalid_refund_amount` / `unknown_original_payment`; more
-than 16 legs declines `too_many_original_payments`. If a later leg fails after
+than 16 legs declines `too_many_original_payments`. If a later leg is refused after
 an earlier one was refunded, the answer is `refund_partial` (money has already
 moved; nothing is rolled back). Repeating the same refund finishes only the
 legs not yet done, from the same `refunds` record (still one entry per event
@@ -213,11 +218,16 @@ With it on (v1.14.0):
   (`authorize_wait_seconds`, Universal Till 0.45.1 or later, 2 to 4 minutes by
   the shop's own setting). An older till allows 30 seconds: the customer then
   has about 18 seconds, as before.
-- **Cancel on the till** (hook `payment.sumup.cancel`) stops the Solo reader.
+  Of the till's longer waits the customer gets at least 2 minutes; the last
+  70 seconds go to finding out how a stopped payment ended.
+- **Cancel on the till** (hook `payment.sumup.cancel`) stops the Solo reader,
+  also when it is pressed before the plugin has started.
   The sale ends `cancelled` only when SumUp confirms it; a customer who had
   already paid is still approved.
 - **A definite end**: the plugin reads "Get a Reader Checkout", so a payment
-  nobody finished is `reader_timeout` and a failed one `payment_failed`.
+  nobody finished is `reader_timeout` and a failed one `payment_failed`. SumUp
+  can show a transaction 40 seconds late (sandbox, 2026-11-17), so an end
+  without one is believed only after 60 seconds, counted across taps on Pay.
   Without that proof it stays `outcome_unknown`, and the next tap on Pay
   settles it first and never starts a second payment by itself.
 - **Outcome lookup** (hook `payment.sumup.status`): what SumUp knows about a

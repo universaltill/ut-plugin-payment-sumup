@@ -39,7 +39,7 @@ func TestStatusHook(t *testing.T) {
 		{"cancelled", `{"id":"u1","status":"CANCELLED"}`, "", &attemptEntry{ID: "a", Ref: "cl"}, "cancelled"},
 		{"being paid", `{"id":"u1","status":"PENDING"}`, "", &attemptEntry{ID: "a", Ref: "cl"}, "pending"},
 		{"no transaction, checkout open", "", "pending", &attemptEntry{ID: "a", Ref: "cl", Checkout: "co", Reader: "rdr_1"}, "pending"},
-		{"no transaction, checkout cancelled", "", "cancelled", &attemptEntry{ID: "a", Ref: "cl", Checkout: "co", Reader: "rdr_1"}, "cancelled"},
+		{"no transaction, checkout cancelled", "", "cancelled", &attemptEntry{ID: "a", Ref: "cl", Checkout: "co", Reader: "rdr_1", Ended: 1_799_999_900}, "cancelled"},
 		{"no transaction, nothing to ask", "", "", &attemptEntry{ID: "a", Ref: "ut-a-1"}, "pending"},
 		{"Go payment", paid, "", &attemptEntry{ID: "a", Ref: "utgo-a", Seq: 1}, "approved"},
 		{"Go payment with the till's own tip inside", `{"id":"u1","status":"SUCCESSFUL","amount":12.5,"tip_amount":1.5}`, "", &attemptEntry{ID: "a", Ref: "utgo-a", Seq: 1}, "approved"},
@@ -123,7 +123,7 @@ func TestStatusProgress(t *testing.T) {
 		kv := memKV{}
 		putAttempt(kv, attemptEntry{ID: "a", Ref: c.ref, Checkout: "co", Reader: "rdr_1"})
 		if c.cancel {
-			markCancel(kv, "a")
+			markCancel(kv, "a", 1_700_000_000)
 		}
 		m := statusOf(t, api, kv, eventPayload{AuthorizeRequestID: "a", Amount: 1250})
 		if m["progress"] != c.want {

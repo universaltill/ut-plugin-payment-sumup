@@ -179,7 +179,7 @@ func (c *goCharge) run() readerOutcome {
 		"affiliate":             map[string]any{"app_id": appID, "key": c.affiliateKey},
 	}
 	if c.tip > 0 && c.tip < c.amount {
-		req["tip_amount"] = map[string]any{"currency": cur, "value": c.tip} // the part of total_amount that is a tip
+		req["tip_amount"] = c.tip // minor units, inside total_amount; a plain integer (developer.sumup.com/terminal-payments/cloud-api/go)
 	}
 	reqBody, _ := json.Marshal(req)
 	path := fmt.Sprintf("/v0/merchants/%s/readers/%s/go-checkout", url.PathEscape(c.merchantCode), c.readerID)

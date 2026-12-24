@@ -117,12 +117,9 @@ func TestGoSendsTheTillsTip(t *testing.T) {
 		t.Fatalf("%+v", out)
 	}
 	var b struct {
-		Tip *struct {
-			Currency string `json:"currency"`
-			Value    int64  `json:"value"`
-		} `json:"tip_amount"`
+		Tip any `json:"tip_amount"` // an integer in minor units (SumUp's Go guide)
 	}
-	if _ = json.Unmarshal([]byte(f.lastPost()), &b); b.Tip == nil || b.Tip.Value != 150 || b.Tip.Currency != "GBP" {
+	if _ = json.Unmarshal([]byte(f.lastPost()), &b); b.Tip != 150.0 {
 		t.Fatalf("body %s", f.lastPost())
 	}
 }

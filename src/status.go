@@ -29,7 +29,7 @@ func statusHookFromSettings(get func(string) string, mk apiMaker, kv kvStore, cl
 			m["outcome"] = "declined" // refused, or ended without a payment
 		} else if key != "" && merchant != "" {
 			c := &readerCharger{api: mk(key, merchant), clk: clk, kv: kv, merchantCode: merchant,
-				readerID: rec.Reader, start: clk.now(), caps: true}
+				readerID: rec.Reader, start: clk.now(), caps: true, readOnly: true}
 			m = c.statusOf(rec, p)
 		}
 	}
@@ -42,7 +42,7 @@ func (c *readerCharger) statusOf(rec attemptEntry, p eventPayload) map[string]an
 	asked := p.Amount
 	t, ok := c.lookup(rec.Ref)
 	if ok && t == nil && rec.Reader != "" {
-		t = c.checkoutEnd(rec.Ref, rec.Checkout)
+		t = c.checkoutEnd(&rec)
 	}
 	switch {
 	case !ok || t == nil:
