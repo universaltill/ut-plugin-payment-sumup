@@ -80,7 +80,6 @@ type refundRecord struct {
 	Amount int64 `json:"amount,omitempty"`
 	At     int64 `json:"at,omitempty"`
 	Ev     int64 `json:"ev,omitempty"`
-	Seen   int64 `json:"seen,omitempty"` // without At: when we first looked at it as open
 }
 
 // legRecord is one leg of a per-leg refund; State "" = not sent.
@@ -90,7 +89,6 @@ type legRecord struct {
 	State  string `json:"state,omitempty"`
 	At     int64  `json:"at,omitempty"` // as in refundRecord
 	Ev     int64  `json:"ev,omitempty"`
-	Seen   int64  `json:"seen,omitempty"`
 }
 
 // started: money of this refund moved or may have moved.
@@ -155,20 +153,13 @@ func refundAny(api sumupAPI, merchantCode string, kv kvStore, links linkStore, p
 		return "", declineRefundUnknown
 	default:
 		t := legTotal(p, rec.Ref)
-		if rec.At == 0 && rec.Seen == 0 {
-			rec.Seen = p.Now
-			st.save(rec)
-		}
-		ev, done, never := settleRefund(api, merchantCode, st, p.EventID, rec.Ref, p.Amount, rec.At, rec.Seen, p.Now, t > 0 && p.Amount >= t)
-		if done {
-			rec.State, rec.Amount, rec.Ev = refundDone, p.Amount, ev
-			st.save(rec)
-			return rec.Ref, ""
-		}
-		if !never || st.save(refundRecord{ID: p.EventID}) != nil {
+		ev, done := settleRefund(api, merchantCode, st, p.EventID, rec.Ref, p.Amount, rec.At, t > 0 && p.Amount >= t)
+		if !done {
 			return "", declineRefundUnknown // the record stays: a later retry looks again
 		}
-		// It never went through: sent again below, as a new refund.
+		rec.State, rec.Amount, rec.Ev = refundDone, p.Amount, ev
+		st.save(rec)
+		return rec.Ref, ""
 	}
 	refs := refundRefs(kv, links, p, "sale_txn:")
 	if len(refs) == 0 {
@@ -190,17 +181,17 @@ func refundAny(api sumupAPI, merchantCode string, kv kvStore, links linkStore, p
 			continue
 		}
 		t := legTotal(p, id)
-		b, blocked := st.settleOthers(api, merchantCode, p.EventID, id, p.Amount, len(refs) == 1 && t > 0 && p.Amount >= t, p.Now)
+		b, blocked := st.settleOthers(api, merchantCode, p.EventID, id, p.Amount, len(refs) == 1 && t > 0 && p.Amount >= t)
 		if blocked {
 			logf("sumup: an earlier refund on %s has no answer yet; nothing more is sent", maskRef(id))
-			return "", declineRefundUnknown
+			return "", declineRefundNotSent
 		}
 		beside[id] = b
 	}
 	for _, id := range refs {
 		took, err := st.adopt(p.EventID, id, p.Amount, func(ev int64) error { return mark(id, ev)(refundDone) })
 		if err != nil {
-			return "", declineRefundUnknown
+			return "", declineRefundNotSent
 		}
 		if took {
 			return id, ""

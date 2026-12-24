@@ -465,11 +465,11 @@ func main() {
 		decline(amount, currency, earlyCode(pluginKV, pluginLinks, ev, why))
 	}
 	if mode == "demo" {
-		if ok, code := demoAuthorize(amount); ok {
-			approve(amount, currency, code)
-		} else {
-			decline(amount, currency, code)
+		code, declined := demoSale(pluginKV, ev.ID, amount)
+		if declined != "" {
+			decline(amount, currency, declined)
 		}
+		approve(amount, currency, code)
 		return
 	}
 

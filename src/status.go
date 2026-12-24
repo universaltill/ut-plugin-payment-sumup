@@ -64,7 +64,7 @@ func (c *readerCharger) statusOf(rec attemptEntry, p eventPayload) map[string]an
 	// The amount the till asked for must match. SumUp's amount includes every
 	// tip; the till's own tip is part of what it asked for, and only a Go
 	// payment was told about it. The rest was added on the reader.
-	total, okAmount := rawMinor(t.Amount)
+	total, okAmount := knownMinor(t.Amount)
 	told := int64(0)
 	if strings.HasPrefix(rec.Ref, goPrefix) {
 		told = p.Tip

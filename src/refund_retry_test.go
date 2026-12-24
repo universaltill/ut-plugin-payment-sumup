@@ -64,11 +64,19 @@ const testMerchant = "MCODE"
 // show is the payment as SumUp shows it: no refund events (seen on 2026-11-17).
 func (l *ledgerSumUp) show(path string) ([]byte, int, bool) {
 	u, _ := url.Parse(path)
+	if code := u.Query().Get("transaction_code"); code != "" {
+		return paymentRow(code), 200, true
+	}
 	ref := u.Query().Get("id")
 	if l.captured[ref] == 0 {
 		return nil, 404, true
 	}
-	return []byte(fmt.Sprintf(`{"id":%q,"status":"SUCCESSFUL","amount":%s}`, ref, major(l.captured[ref]))), 200, true
+	return []byte(fmt.Sprintf(`{"id":%q,"transaction_code":"CODE-%s","status":"SUCCESSFUL","amount":%s}`, ref, ref, major(l.captured[ref]))), 200, true
+}
+
+// paymentRow is a history that shows the payment and no refund.
+func paymentRow(code string) []byte {
+	return []byte(fmt.Sprintf(`{"items":[{"id":"p","transaction_code":%q,"type":"PAYMENT","status":"SUCCESSFUL","amount":1.00,"timestamp":"2026-01-01T00:00:00Z"}]}`, code))
 }
 
 func newLedger(loseReplies int, captured map[string]int64) *ledgerSumUp {

@@ -1,7 +1,7 @@
 # Review record: SumUp full feature set (v1.14.0)
 
 Cards (epic ut-docs#8546): #8554 refund, #8553 card receipt data, #8555 pairing, #8556 reader settings,
-#8557 Go checkout, #6440 reader flow. **Two independent reviews on 2026-12-24, all findings fixed; the fixes for the second one are not reviewed yet.**
+#8557 Go checkout, #6440 reader flow. **Three independent reviews on 2026-12-24 and one from the till side, all findings fixed; the last fixes are not reviewed yet.**
 Tested only against fakes made from SumUp's public docs. No real SumUp account, reader or charge.
 
 ## Changed for every shop (not behind the preview flag)
@@ -11,7 +11,7 @@ Tested only against fakes made from SumUp's public docs. No real SumUp account, 
 | Retry of a full refund whose reply was lost, resend refused (409/422) | Any refusal was reported as refunded | Refunded only if SumUp says nothing is left; else `refund_outcome_unknown`, record kept |
 | Retry of a refund whose reply was lost | Partial: always unknown | Approved when the transaction shows exactly one refund event of that amount at that time, not claimable by another refund of this till |
 | Refund request with no reply, 5xx, 3xx or 408 (first try, resend, each leg) | `network_error` or `refund_failed`: the till unlocked the sale and a new refund paid twice | `refund_outcome_unknown`, record kept |
-| New refund id on a payment that has an open refund | Sent | The open one is settled from SumUp first (see the second review); in doubt nothing is sent, `refund_outcome_unknown` |
+| New refund id on a payment that has an open refund | Sent | The open one is settled from SumUp first (see the second review); in doubt nothing is sent, `refund_not_sent`: the sale stays usable, the open refund's own id stays unknown |
 | Refund and sale while SumUp does not answer | `refund_failed` / `network_error` after the request | One GET before every money request (one more call per payment and refund); no answer: nothing sent, `refund_not_sent` / `network_error` |
 | Reader start request without a reply | `network_error`, basket free | `outcome_unknown`, basket locked, next Pay settles it |
 | Refund decline codes | SumUp's own code | `refund_denied`, `refund_not_sent`, `refund_outcome_unknown`, `refund_partial` or a fixed setup code |
@@ -49,9 +49,13 @@ the receipt, Go polling until final, the till's own tip sent to Go, own texts fo
 8. **Money, dark:** a Go payment that shows no transaction 90 s after its start is taken for never started, and the next
    Pay sends the start again with the SAME `client_transaction_id`. SumUp documents that as the idempotency key; it is
    unproven on a real reader.
-9. A refund made in SumUp's own app is not on the till's record. After it, an open part refund on that payment never ends
-   by time; a refund of the whole payment, or cash, is the way out.
-10. Two files per refund stay on the till for good (a few hundred bytes; the plugin's quota is 50 MiB).
+9. A refund made in SumUp's own app is not recorded by the plugin and not known to the till. SumUp then refuses a refund
+   of the whole payment, and an open part refund stays blocked: only cash is left.
+10. An open part refund that SumUp never shows blocks part refunds by card on that payment for good, until the till
+   sends the manager's decision (planned by the core agent). `refund_not_sent` then allows cash although the first
+   refund may have gone through: the shop must look at SumUp first (README).
+11. An older plugin does not read the new records: no downgrade with an open refund.
+12. Two files per refund stay on the till for good (a few hundred bytes; the plugin's quota is 50 MiB).
 
 **Before the preview flag goes on for a shop, prove on a real reader:** risk 8; what `payment_status` says after Cancel,
 a decline and a timeout; how late a payment shows; and `goneAndIdle` (`src/readerwait.go`): when SumUp has no
@@ -79,7 +83,7 @@ inside a running till, pairing and reader settings in depth.
 
 | Finding | Fix | Test (`src/refundstore_test.go`) |
 |---|---|---|
-| High, new: an open refund blocked every later card refund on the payment | `src/refundsettle.go` | `TestSettledOpenRefundFreesThePayment`, `TestOpenPartEndsOnlyWithProof`, `TestPendingRefundNeverEndsByTime`, `TestOldOpenRecordCanEnd`, `TestWholeRefundPassesAnOpenPart` |
+| High, new: an open refund blocked every later card refund on the payment | `src/refundsettle.go` | `TestSettledOpenRefundFreesThePayment`, `TestPendingRefundNeverEndsByTime`, `TestOldOpenRecordCanEnd`, `TestWholeRefundPassesAnOpenPart` |
 | High, old: a failed storage write, then the older list was read (1000 paid for 500) | `overflowKV` reads the newest value; a refund is sent only after its file reads back | `TestStorageFaultNeverPaysTwice`, `TestOverflowKVReadsTheNewestValue`, `TestRefundWithoutAStoredRecordIsNotSent` |
 | Medium, old: two refunds at once lost a record (red: 8 of 40 left) | One file per refund | `TestRefundsAtTheSameTimeAllStayOnRecord`, `TestTwoRefundsOfOnePaymentAtTheSameTime` |
 | Medium, old: a half finished split refund unlocked on `no_api_key` | `safeRefundCode` counts a finished part | `TestRefusalOnARetryOfAStartedRefundIsUnknown` |
@@ -96,7 +100,24 @@ lost reply was then not full for SumUp and could pay twice (red: 2500 for 1250).
 (`TestWholeForTheTillIsNotWholeForSumUp`).
 
 The codes were checked against the source of till v0.45.0 and of universal-till PR 3128, not in a running till.
-35 mutations of the new rules were tried; each one fails a test.
+35 mutations of the new rules were tried; each one fails a test. After the third review 41 more, with the same result.
+
+## Third independent review (2026-12-24, of 809678a) and till review
+
+| Finding | Fix | Test |
+|---|---|---|
+| **Release blocker:** an open part refund ended after 24 hours when SumUp did not show it; a null or missing `refunded_amount` read as 0, a REFUND row was ignored (1000 paid for 500). The rule came from the second review's request | Rule removed. Nothing ends by time; a missing field is not known; a REFUND history row counts as a refund | `TestOpenPartNeverEndsByTime` (red: 1000 for 500 in 12 variants), `TestRefundRowIsProof`, `TestRefundRowsThatProveNothing` |
+| README step 4 and risk 9 were wrong after a refund in SumUp's app; downgrade not mentioned | Texts above | - |
+| A second real refund of the same amount shows success and sends nothing | Till v0.45.0 reads only the transaction reference of an approved refund, so no text can be shown: README. For the contract: the till sends the amount it has already booked as refunded on each payment | - |
+| Four mutations survived | Tests | `TestOpenBeside`, `TestAdoptNeverUsesAnEventTwice`, `TestPaymentRowIsNoRefund`, `TestBothOldListsAreRead` |
+| Till: Pay again with an open payment got codes that free the sale (found: SumUp Go without key, offline, or a refused resend, which also dropped the record; test mode switched on approved it) | Always `outcome_unknown` until settled | `src/payagain_test.go` |
+| Till: a blocked new refund was unknown, an endless loop of locked sales on v0.45.0 | `refund_not_sent` if that id was never sent | `TestBlockedNewRefundFreesTheSaleButNotTheOpenOne` |
+
+This replaces what the second review's table says about 24 hours (`TestOpenPartEndsOnlyWithProof` is gone).
+
+**To prove in the sandbox:** what a part refund looks like afterwards: `refunded_amount`, `events` and `transaction_events`
+of the payment, and the REFUND row in the history (its `transaction_code`, sign of the amount, status, time). If the row
+carries another `transaction_code`, the plugin does not find it and the refund stays unknown: safe, but slower.
 
 ## Tests
 

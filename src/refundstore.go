@@ -24,7 +24,7 @@ const (
 	// Another refund of the same payment settled this one:
 	refundFound = "found" // SumUp shows that it went through; the till was never told
 	refundTaken = "taken" // ... and its money is now recorded under another refund id
-	refundVoid  = "void"  // proven: it never went through
+	refundVoid  = "void"  // it never went through: SumUp took a refund of the whole payment after it
 )
 
 const refundsKey = "refunds" // the old list
@@ -158,7 +158,7 @@ func (p *part) get() legRecord {
 		return p.rec.Legs[p.leg]
 	}
 	r := p.rec
-	return legRecord{Ref: r.Ref, Amount: r.Amount, State: r.State, At: r.At, Ev: r.Ev, Seen: r.Seen}
+	return legRecord{Ref: r.Ref, Amount: r.Amount, State: r.State, At: r.At, Ev: r.Ev}
 }
 
 func (p *part) set(l legRecord) {
@@ -166,7 +166,7 @@ func (p *part) set(l legRecord) {
 		p.rec.Legs[p.leg] = l
 		return
 	}
-	p.rec.Amount, p.rec.State, p.rec.At, p.rec.Ev, p.rec.Seen = l.Amount, l.State, l.At, l.Ev, l.Seen
+	p.rec.Amount, p.rec.State, p.rec.At, p.rec.Ev = l.Amount, l.State, l.At, l.Ev
 }
 
 // on returns every refund on the payment ref except refund id's own.

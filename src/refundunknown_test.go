@@ -94,7 +94,7 @@ func TestNewRefundIDAfterALostRefundNeverPaysTwice(t *testing.T) {
 		kv, links := memKV{}, linkStore{blobs: newFakeBlobs()}
 		refundSale(api, testMerchant, kv, links, c.first)
 		before := kv[refundsKey]
-		if id, r := refundSale(api, testMerchant, kv, links, c.second); id != "" || r != declineRefundUnknown {
+		if id, r := refundSale(api, testMerchant, kv, links, c.second); id != "" || r != declineRefundNotSent {
 			t.Errorf("%s: new id got (%q,%q)", c.name, id, r)
 		}
 		if api.refunded["txn-1"] != 500 || len(api.bodies) != 1 {
@@ -117,7 +117,7 @@ func TestNewRefundIDLooksAtEveryPaymentOfTheSale(t *testing.T) {
 		if legs {
 			p = lp(2000, "e2", leg("txn-A", 3000, 0, ra(1000)), leg("txn-B", 2000, 0, ra(1000)))
 		}
-		if _, r := refundSale(api, testMerchant, kv, links, p); r != declineRefundUnknown || len(api.bodies) != 0 {
+		if _, r := refundSale(api, testMerchant, kv, links, p); r != declineRefundNotSent || len(api.bodies) != 0 {
 			t.Errorf("legs=%v: %q, %d requests", legs, r, len(api.bodies))
 		}
 	}

@@ -33,7 +33,10 @@ type shopSumUp struct {
 	pending     bool // new refunds stay REFUND_PENDING
 	hideEvents  bool
 	noHistory   bool
-	unreadable  bool // the transaction answers 500
+	rows        bool                             // refunds are own history rows of -amount, no events (sandbox 2026-11-17)
+	refunded    string                           // what refunded_amount says instead of the truth; "-" = no such field
+	row         func(i int, r shopRefund) string // another REFUND row
+	unreadable  bool                             // the transaction answers 500
 	onPost      func()
 	beforeReply func()
 }
@@ -88,7 +91,19 @@ func (s *shopSumUp) call(method, path string, body []byte) ([]byte, int, bool) {
 		if s.noHistory || s.captured[ref] == 0 {
 			return []byte(`{"items":[]}`), 200, true
 		}
-		return []byte(fmt.Sprintf(`{"items":[{"transaction_id":%q,"type":"PAYMENT","status":"SUCCESSFUL","refunded_amount":%s}]}`, ref, major(s.back(ref)))), 200, true
+		field := `,"refunded_amount":` + firstNonEmpty(s.refunded, major(s.back(ref)))
+		if s.refunded == "-" {
+			field = ""
+		}
+		items := []string{fmt.Sprintf(`{"id":%q,"transaction_id":%q,"transaction_code":%q,"type":"PAYMENT","status":"SUCCESSFUL","amount":%s,"timestamp":%q%s}`, ref, ref, "CODE-"+ref, major(s.captured[ref]), rfc(sentUnix), field)}
+		for i, r := range s.refunds[ref] {
+			if s.row != nil {
+				items = append(items, s.row(i, r))
+			} else if s.rows {
+				items = append(items, refundRowJSON(fmt.Sprintf("r-%d", i), "CODE-"+ref, "-"+major(r.minor), r.at, map[string]string{"REFUNDED": "SUCCESSFUL", "REFUND_PENDING": "PENDING"}[r.status]))
+			}
+		}
+		return []byte(`{"items":[` + strings.Join(items, ",") + `]}`), 200, true
 	}
 	if s.unreadable {
 		return nil, 500, true
@@ -96,11 +111,17 @@ func (s *shopSumUp) call(method, path string, body []byte) ([]byte, int, bool) {
 	ref := u.Query().Get("id")
 	ev := []string{`{"id":1,"type":"PAYOUT","status":"PAID_OUT","amount":12.5,"timestamp":"2027-01-15T08:00:01Z"}`}
 	for i, r := range s.refunds[ref] {
-		if !s.hideEvents {
+		if !s.hideEvents && !s.rows && s.row == nil {
 			ev = append(ev, refundEvent(100+i, major(r.minor), r.at, r.status))
 		}
 	}
 	return []byte(fmt.Sprintf(`{"id":%q,"transaction_code":%q,"status":"SUCCESSFUL","amount":%s,"events":[%s]}`, ref, "CODE-"+ref, major(s.captured[ref]), strings.Join(ev, ","))), 200, true
+}
+
+func rfc(at int64) string { return time.Unix(at, 0).UTC().Format(time.RFC3339) }
+
+func refundRowJSON(id, code, amount string, at int64, status string) string {
+	return fmt.Sprintf(`{"id":%q,"transaction_code":%q,"type":"REFUND","status":%q,"amount":%s,"timestamp":%q}`, id, code, status, amount, rfc(at))
 }
 
 func major(n int64) string { return fmt.Sprintf("%d.%02d", n/100, n%100) }
@@ -182,7 +203,7 @@ func TestWholeRefundPassesAnOpenPart(t *testing.T) {
 	bothShapes(t, func(w *till) { // the part went through, not shown yet: refused, still in doubt
 		w.s.lose, w.s.hideEvents = 1, true
 		w.want("e1", 500, declineRefundUnknown, 1, 500)
-		w.want("e2", 1250, declineRefundUnknown, 2, 500)
+		w.want("e2", 1250, declineRefundDenied, 2, 500)
 		w.s.hideEvents = false
 		w.want("e3", 1250, "refund_denied", 3, 500)
 	})
@@ -196,56 +217,122 @@ func TestWholeRefundPassesAnOpenPart(t *testing.T) {
 		w.s.lose = 1
 		w.refund("e1", 500)
 		w.s.unreadable = true
-		w.want("e2", 1250, declineRefundUnknown, 1, 500)
+		w.want("e2", 1250, declineRefundNotSent, 1, 500)
 	})
 }
 
-func TestOpenPartEndsOnlyWithProof(t *testing.T) {
-	bothShapes(t, func(w *till) { // a new id
-		w.s.lose, w.s.loseUnsent = 1, true
+// Third review: an open part refund never ends because time has passed, whatever
+// SumUp does not show. Only proof that it was made ends it here.
+func TestOpenPartNeverEndsByTime(t *testing.T) {
+	for name, world := range map[string]func(s *shopSumUp){
+		"nothing refunded at SumUp": func(s *shopSumUp) { s.loseUnsent = true },
+		"late history row, amount null": func(s *shopSumUp) {
+			s.refunded = "null"
+			s.row = func(i int, r shopRefund) string {
+				return refundRowJSON("late", "CODE-txn-1", "-"+major(r.minor), r.at+600, "SUCCESSFUL")
+			}
+		},
+		"no events, amount null":        func(s *shopSumUp) { s.hideEvents, s.refunded = true, "null" },
+		"no events, amount missing":     func(s *shopSumUp) { s.hideEvents, s.refunded = true, "-" },
+		"no events, amount 0":           func(s *shopSumUp) { s.hideEvents, s.refunded = true, "0" },
+		"no events, the amount changed": func(s *shopSumUp) { s.hideEvents = true },
+		"no history":                    func(s *shopSumUp) { s.hideEvents, s.noHistory = true, true },
+		"transaction not readable":      func(s *shopSumUp) { s.unreadable = true },
+	} {
+		for _, old := range []bool{false, true} { // true: a v1.13.0 record without a time
+			bothShapes(t, func(w *till) {
+				w.s.lose = 1
+				world(w.s)
+				if old {
+					w.s.call("POST", refundPath(testMerchant, "txn-1"), []byte(`{"amount":500}`))
+					w.kv.put(refundsKey, []byte(`[{"id":"e1","ref":"txn-1","state":"sending"}]`))
+				} else {
+					w.refund("e1", 500)
+				}
+				had := w.s.back("txn-1")
+				for _, d := range []int64{0, 1, 2, 400} {
+					w.s.now = sentUnix + 300 + d*day
+					for _, id := range []string{"e1", "e2"} {
+						w.refund(id, 500)
+						if w.s.posts != 1 || w.s.back("txn-1") != had {
+							t.Errorf("%s, legs=%v old=%v: %s after %d days sent again, back %d", name, w.legs, old, id, d, w.s.back("txn-1"))
+							return
+						}
+					}
+				}
+			})
+		}
+	}
+}
+
+// The refund as its own history row is proof, like an event.
+func TestRefundRowIsProof(t *testing.T) {
+	bothShapes(t, func(w *till) {
+		w.s.rows, w.s.lose = true, 1
 		w.refund("e1", 500)
-		w.s.now = sentUnix + day - 1
-		w.want("e2", 500, declineRefundUnknown, 1, 0)
-		w.s.now++
-		w.want("e2", 500, "", 2, 500)
-		w.want("e1", 500, declineRefundUnknown, 2, 500)
+		w.want("e1", 500, "", 1, 500)
 	})
-	bothShapes(t, func(w *till) { // the same id is sent again
-		w.s.lose, w.s.loseUnsent = 1, true
+	bothShapes(t, func(w *till) { // a new id: the same amount is that refund, another one is new
+		w.s.rows, w.s.lose = true, 1
 		w.refund("e1", 500)
-		w.s.now = sentUnix + day
-		w.want("e1", 500, "", 2, 500)
+		w.s.now += 300
+		w.want("e2", 500, "", 1, 500)
+		w.want("e3", 500, "", 2, 1000)
 	})
-	for name, hide := range map[string]func(s *shopSumUp){
-		"the refunded amount changed": func(s *shopSumUp) { s.hideEvents = true },
-		"no refunded amount to read":  func(s *shopSumUp) { s.hideEvents, s.noHistory = true, true },
-		"transaction not readable":    func(s *shopSumUp) { s.unreadable = true },
+	bothShapes(t, func(w *till) { // shown first as a row, later as an event: still one refund
+		w.s.rows, w.s.lose = true, 2
+		w.refund("e1", 500)
+		w.want("e1", 500, "", 1, 500)
+		w.s.rows, w.s.loseUnsent = false, true
+		w.want("e2", 500, declineRefundUnknown, 2, 500)
+		w.want("e2", 500, declineRefundUnknown, 2, 500)
+	})
+}
+
+// Rows that do not prove our refund. Nothing is sent, not even the whole payment.
+func TestRefundRowsThatProveNothing(t *testing.T) {
+	good := func(id, code, amount, status string, off int64) string {
+		return refundRowJSON(id, code, amount, sentUnix+off, status)
+	}
+	for name, c := range map[string]struct {
+		row   string
+		whole bool // a refund of the whole payment may still be tried
+	}{
+		"pending":          {good("r", "CODE-txn-1", "-5.00", "PENDING", 0), false},
+		"no status":        {`{"id":"r","transaction_code":"CODE-txn-1","type":"REFUND","amount":-5.00,"timestamp":"` + rfc(sentUnix) + `"}`, false},
+		"no amount":        {`{"id":"r","transaction_code":"CODE-txn-1","type":"REFUND","status":"SUCCESSFUL","timestamp":"` + rfc(sentUnix) + `"}`, false},
+		"amount null":      {good("r", "CODE-txn-1", "null", "SUCCESSFUL", 0), false},
+		"no time":          {`{"id":"r","transaction_code":"CODE-txn-1","type":"REFUND","status":"SUCCESSFUL","amount":-5.00}`, false},
+		"no id":            {`{"transaction_code":"CODE-txn-1","type":"REFUND","status":"SUCCESSFUL","amount":-5.00,"timestamp":"` + rfc(sentUnix) + `"}`, false},
+		"no type":          {`{"id":"r","transaction_code":"CODE-txn-1","status":"SUCCESSFUL","amount":-5.00,"timestamp":"` + rfc(sentUnix) + `"}`, false},
+		"no code":          {`{"id":"r","type":"REFUND","status":"SUCCESSFUL","amount":-5.00,"timestamp":"` + rfc(sentUnix) + `"}`, false},
+		"another payment":  {good("r", "CODE-other", "-5.00", "SUCCESSFUL", 0), true},
+		"another amount":   {good("r", "CODE-txn-1", "-3.00", "SUCCESSFUL", 0), true},
+		"long before":      {good("r", "CODE-txn-1", "-5.00", "SUCCESSFUL", -61), true},
+		"failed":           {good("r", "CODE-txn-1", "-5.00", "FAILED", 0), true},
+		"a charge-back":    {strings.Replace(good("r", "CODE-txn-1", "-5.00", "SUCCESSFUL", 0), "REFUND", "CHARGE_BACK", 1), true},
+		"a second payment": {strings.Replace(good("r", "CODE-txn-1", "5.00", "SUCCESSFUL", 0), "REFUND", "PAYMENT", 1), true},
 	} {
 		bothShapes(t, func(w *till) {
+			w.s.row = func(int, shopRefund) string { return c.row }
 			w.s.lose = 1
 			w.refund("e1", 500)
-			hide(w.s)
-			w.s.now += 30 * day
-			for _, id := range []string{"e1", "e2"} {
-				if r := w.refund(id, 500); r != declineRefundUnknown || w.s.back("txn-1") != 500 {
-					t.Errorf("%s: %s %q back %d", name, id, r, w.s.back("txn-1"))
-				}
+			w.want("e1", 500, declineRefundUnknown, 1, 500)
+			w.want("e2", 500, declineRefundNotSent, 1, 500)
+			w.refund("e3", 1250)
+			if got := w.s.posts == 2; got != c.whole || w.s.back("txn-1") != 500 {
+				t.Errorf("%s legs=%v: whole sent=%v back=%d", name, w.legs, got, w.s.back("txn-1"))
 			}
 		})
 	}
-	bothShapes(t, func(w *till) { // no history at all, nothing refunded: no proof either
-		w.s.lose, w.s.loseUnsent, w.s.noHistory = 1, true, true
-		w.refund("e1", 500)
-		w.s.now += 30 * day
-		w.want("e2", 500, declineRefundUnknown, 1, 0)
-	})
-	bothShapes(t, func(w *till) { // an earlier finished refund is no change
-		w.refund("e0", 300)
+}
+
+// The payment itself is in the same history list: it is never its own refund.
+func TestPaymentRowIsNoRefund(t *testing.T) {
+	bothShapes(t, func(w *till) { // refunded in full within a minute of the sale
 		w.s.lose, w.s.loseUnsent = 1, true
-		w.s.now += 600
-		w.refund("e1", 500)
-		w.s.now += day
-		w.want("e2", 500, "", 3, 800)
+		w.want("e1", 1250, declineRefundUnknown, 1, 0)
+		w.want("e1", 1250, "", 2, 1250)
 	})
 }
 
@@ -257,10 +344,11 @@ func TestPendingRefundNeverEndsByTime(t *testing.T) {
 			w.s.refunds["txn-1"][0].status = st
 			w.s.now += 400 * day
 			w.want("e1", 500, declineRefundUnknown, 1, 500)
-			w.want("e2", 500, declineRefundUnknown, 1, 500)
-			w.want("e3", 1250, declineRefundUnknown, 1, 500)
+			w.want("e2", 500, declineRefundNotSent, 1, 500)
+			w.want("e3", 1250, declineRefundNotSent, 1, 500)
 			w.s.refunds["txn-1"][0].status = "FAILED"
-			w.want("e4", 500, "", 2, 500)
+			w.want("e4", 500, declineRefundNotSent, 1, 0) // no proof that it was made
+			w.want("e5", 1250, "", 2, 1250)
 		})
 	}
 }
@@ -273,14 +361,6 @@ func TestOldOpenRecordCanEnd(t *testing.T) {
 		w.s.refunds["txn-1"] = []shopRefund{{500, sentUnix - 90*day, "REFUNDED"}}
 		w.want("e2", 500, "", 0, 500)
 		w.want("e3", 500, "", 1, 1000)
-	})
-	bothShapes(t, func(w *till) { // SumUp never had it: 24 h from when we first look
-		w.kv.put(refundsKey, []byte(old))
-		w.want("e2", 500, declineRefundUnknown, 0, 0)
-		w.s.now += day - 1
-		w.want("e2", 500, declineRefundUnknown, 0, 0)
-		w.s.now++
-		w.want("e2", 500, "", 1, 500)
 	})
 }
 
@@ -308,9 +388,9 @@ func TestStorageFaultNeverPaysTwice(t *testing.T) {
 			raw.armed = true
 			w.s.hideEvents, w.s.lose = true, 1
 			w.want("e1", 500, declineRefundUnknown, 2, 600)
-			w.want(second, 500, declineRefundUnknown, 2, 600)
+			w.want(second, 500, map[string]string{"e1": declineRefundUnknown, "e2": declineRefundNotSent}[second], 2, 600)
 			raw.armed = false
-			w.want(second, 500, declineRefundUnknown, 2, 600)
+			w.want(second, 500, map[string]string{"e1": declineRefundUnknown, "e2": declineRefundNotSent}[second], 2, 600)
 		})
 	}
 }
@@ -393,7 +473,7 @@ func TestTwoRefundsOfOnePaymentAtTheSameTime(t *testing.T) {
 		w.s.lose = 1
 		inner := ""
 		w.s.onPost = func() { inner = w.refund("e2", 500) }
-		if r := w.refund("e1", 500); r != declineRefundUnknown || inner != declineRefundUnknown || w.s.posts != 1 {
+		if r := w.refund("e1", 500); r != declineRefundUnknown || inner != declineRefundNotSent || w.s.posts != 1 {
 			t.Errorf("legs=%v: %q %q posts=%d", w.legs, r, inner, w.s.posts)
 		}
 	})
@@ -521,7 +601,7 @@ func TestWholeForTheTillIsNotWholeForSumUp(t *testing.T) {
 		w.s.captured["txn-1"] = 3000 // the till knows 1250
 		w.s.lose, w.s.hideEvents = 1, true
 		w.want("e1", 500, declineRefundUnknown, 1, 500)
-		w.want("e2", 1250, declineRefundUnknown, 1, 500)
+		w.want("e2", 1250, declineRefundNotSent, 1, 500)
 	})
 	bothShapes(t, func(w *till) { // the same id again: 1250 twice fits into 3000
 		w.s.captured["txn-1"] = 3000
@@ -533,23 +613,61 @@ func TestWholeForTheTillIsNotWholeForSumUp(t *testing.T) {
 	})
 }
 
-// A finished refund of v1.13.0 has no amount on record: it explains one event.
-func TestFinishedOldRecordExplainsOneRefund(t *testing.T) {
-	for _, extra := range []int64{0, 200} {
-		bothShapes(t, func(w *till) {
-			w.kv.put(refundsKey, []byte(`[{"id":"e0","ref":"txn-1","state":"done"}]`))
-			w.s.refunds["txn-1"] = []shopRefund{{300, sentUnix - 9*day, "REFUNDED"}}
-			w.s.lose, w.s.loseUnsent = 1, true
-			w.refund("e1", 500)
-			if extra > 0 { // made in SumUp's own app: not explained
-				w.s.refunds["txn-1"] = append(w.s.refunds["txn-1"], shopRefund{extra, sentUnix, "REFUNDED"})
-			}
-			w.s.now += day
-			if extra > 0 {
-				w.want("e2", 500, declineRefundUnknown, 1, 500)
-			} else {
-				w.want("e2", 500, "", 2, 800)
-			}
-		})
+// ---- mutations that survived the third review ----
+
+func TestOpenBeside(t *testing.T) {
+	kv, links := legEnv()
+	st := refundsOf(kv, links)
+	st.save(refundRecord{ID: "open", Ref: "t", State: refundSending})
+	st.save(refundRecord{ID: "done", Ref: "u", State: refundDone})
+	st.save(refundRecord{ID: "leg", Ref: "x", State: "legs", Legs: []legRecord{{Ref: "x", State: refundDone}, {Ref: "v", State: refundSending}}})
+	for _, c := range []struct {
+		id, ref string
+		beside  map[string]bool
+		want    bool
+	}{
+		{"new", "t", nil, true}, {"open", "t", nil, false}, {"new", "t", map[string]bool{"open": true}, false},
+		{"new", "t", map[string]bool{"other": true}, true}, {"new", "u", nil, false}, {"new", "v", nil, true}, {"new", "x", nil, false},
+	} {
+		if got := st.openBeside(c.id, c.ref, c.beside); got != c.want {
+			t.Errorf("%s on %s beside %v: %v", c.id, c.ref, c.beside, got)
+		}
+	}
+	b := newFakeBlobs()
+	b.deny = true
+	if !refundsOf(kv, linkStore{blobs: b}).openBeside("new", "t", nil) {
+		t.Error("records that cannot be read count as open")
+	}
+}
+
+// The till stopped between the two saves of adopt: SumUp's refund is recorded
+// under e2, e1 still says "found". It is not given away a second time.
+func TestAdoptNeverUsesAnEventTwice(t *testing.T) {
+	bothShapes(t, func(w *till) {
+		w.s.refunds["txn-1"] = []shopRefund{{500, sentUnix, "REFUNDED"}}
+		st := refundsOf(w.kv, w.links)
+		st.save(refundRecord{ID: "e1", Ref: "txn-1", State: refundFound, Amount: 500, At: sentUnix, Ev: 100})
+		st.save(refundRecord{ID: "e2", Ref: "txn-1", State: refundDone, Amount: 500, At: sentUnix, Ev: 100})
+		w.want("e3", 500, "", 1, 1000)
+	})
+}
+
+// v1.13.0 could leave two versions of its list. Every refund of both counts,
+// and one that is done in either of them is done.
+func TestBothOldListsAreRead(t *testing.T) {
+	const a = `[{"id":"x","ref":"t","state":"sending"},{"id":"only-a","ref":"t","state":"sending"}]`
+	const b = `[{"id":"x","ref":"t","state":"done"},{"id":"only-b","ref":"t","state":"sending"}]`
+	for _, c := range [][2]string{{a, b}, {b, a}} {
+		blobs := newFakeBlobs()
+		raw := memKV{refundsKey: c[0]}
+		blobs.put("kv-"+refundsKey, []byte(c[1]))
+		st := refundsOf(overflowKV{raw: raw, blobs: blobs}, linkStore{blobs: blobs})
+		got := map[string]string{}
+		for _, r := range st.load() {
+			got[r.ID] = r.State
+		}
+		if len(got) != 3 || got["x"] != refundDone || got["only-a"] != refundSending || got["only-b"] != refundSending {
+			t.Errorf("%v", got)
+		}
 	}
 }

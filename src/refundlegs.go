@@ -154,18 +154,13 @@ func refundLegs(api sumupAPI, merchantCode string, st refundStore, p eventPayloa
 		case refundFound:
 			set(i, refundDone, rec.Legs[i].Ev)
 		case refundSending:
-			if rec.Legs[i].At == 0 && rec.Legs[i].Seen == 0 {
-				rec.Legs[i].Seen = p.Now
-				save()
-			}
-			ev, done, never := settleRefund(api, merchantCode, st, p.EventID, l.Ref, l.Amount, rec.Legs[i].At, rec.Legs[i].Seen, p.Now, l.Full)
-			if done {
-				set(i, refundDone, ev)
-				logf("sumup: REFUNDED %d on %s", l.Amount, maskRef(l.Ref))
-			} else if !never || set(i, "", 0) != nil {
+			ev, done := settleRefund(api, merchantCode, st, p.EventID, l.Ref, l.Amount, rec.Legs[i].At, l.Full)
+			if !done {
 				logf("sumup: refund leg %s (%d) outcome unknown", maskRef(l.Ref), l.Amount)
 				return "", declineRefundUnknown // the record stays: a later retry looks again
 			}
+			set(i, refundDone, ev)
+			logf("sumup: REFUNDED %d on %s", l.Amount, maskRef(l.Ref))
 		default:
 			return "", declineRefundUnknown // settled under another refund id
 		}
@@ -178,9 +173,9 @@ func refundLegs(api sumupAPI, merchantCode string, st refundStore, p eventPayloa
 			continue
 		}
 		blocked := false
-		if beside[i], blocked = st.settleOthers(api, merchantCode, p.EventID, l.Ref, l.Amount, l.Full, p.Now); blocked {
+		if beside[i], blocked = st.settleOthers(api, merchantCode, p.EventID, l.Ref, l.Amount, l.Full); blocked {
 			logf("sumup: an earlier refund on %s has no answer yet; nothing more is sent", maskRef(l.Ref))
-			return "", declineRefundUnknown
+			return "", declineRefundNotSent
 		}
 	}
 
@@ -191,7 +186,7 @@ func refundLegs(api sumupAPI, merchantCode string, st refundStore, p eventPayloa
 		}
 		took, err := st.adopt(p.EventID, l.Ref, l.Amount, func(ev int64) error { return set(i, refundDone, ev) })
 		if err != nil {
-			return "", declineRefundUnknown
+			return "", declineRefundNotSent
 		}
 		if took {
 			continue

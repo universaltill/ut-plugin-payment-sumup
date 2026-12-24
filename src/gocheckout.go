@@ -134,9 +134,6 @@ func (c *goCharge) follow(clientID, txnCode string, seq int, until time.Duration
 }
 
 func (c *goCharge) run() readerOutcome {
-	if c.affiliateKey == "" {
-		return refusedReader("no_affiliate_key")
-	}
 	now := c.clk.now()
 	rec, found := findAttempt(c.kv, c.requestID)
 	seq := 1
@@ -165,11 +162,17 @@ func (c *goCharge) run() readerOutcome {
 			return refusedReader("outcome_unknown") // pending, or too early to say it never started
 		}
 	}
+	// An earlier try may still be open here: it does not show and we send the
+	// same id again. Nothing below settles it, so no refusal may close it.
+	resend := found && rec.Ref != ""
+	if c.affiliateKey == "" {
+		return refusedReader(earlySaleCode(c.kv, c.requestID, "no_affiliate_key"))
+	}
 	if !c.inBudget() {
 		return refusedReader("outcome_unknown")
 	}
 	if !sumupAnswers(c.api, readerStatusPath(c.merchantCode, c.readerID)) {
-		return refusedReader("network_error") // offline, and nothing was sent (declinecodes.go)
+		return refusedReader(earlySaleCode(c.kv, c.requestID, "network_error")) // offline, and nothing was sent (declinecodes.go)
 	}
 	clientID := goClientID(c.requestID, seq, now.Unix())
 	putAttempt(c.kv, attemptEntry{ID: c.requestID, Ref: clientID, Seq: seq, At: now.Unix()})
@@ -202,9 +205,12 @@ func (c *goCharge) run() readerOutcome {
 	if status >= 400 && status < 500 {
 		// A definite refusal: main's fixed slugs (readerdecline.go), which the
 		// till already maps to cashier text; SumUp's text is never passed on.
-		putAttempt(c.kv, attemptEntry{ID: c.requestID, Seq: seq - 1})
 		code, sumupType := readerStartDecline(status, body)
 		logReaderRefusal(status, code, sumupType)
+		if resend {
+			return refusedReader("outcome_unknown") // refused now; the first start stays open
+		}
+		putAttempt(c.kv, attemptEntry{ID: c.requestID, Seq: seq - 1})
 		return refusedReader(code)
 	}
 	var reply struct {

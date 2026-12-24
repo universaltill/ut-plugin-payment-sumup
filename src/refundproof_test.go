@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 )
@@ -29,11 +30,14 @@ func (s *proofSumUp) call(method, path string, body []byte) ([]byte, int, bool) 
 		b, st, ok := s.postReply(s.posts)
 		return []byte(b), st, ok
 	}
+	if strings.Contains(path, "/history?") {
+		return paymentRow("CODE-1"), 200, true
+	}
 	s.reads++
 	if s.readCode != 0 {
 		return nil, s.readCode, true
 	}
-	return []byte(fmt.Sprintf(`{"id":"txn-1","status":"SUCCESSFUL","amount":12.5,"events":%s}`, s.events)), 200, true
+	return []byte(fmt.Sprintf(`{"id":"txn-1","transaction_code":"CODE-1","status":"SUCCESSFUL","amount":12.5,"events":%s}`, s.events)), 200, true
 }
 
 func refundEvent(id int, amount string, at int64, status string) string {

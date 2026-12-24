@@ -129,25 +129,31 @@ the plugin's log.
 | Code | Meaning |
 |---|---|
 | `refund_denied` | SumUp refused it (a definite 4xx) |
-| `refund_not_sent` | Certain: no refund request left the till. The plugin first reads the payment; without an answer (offline) it sends nothing |
+| `refund_not_sent` | Certain: no refund request left the till. The plugin first reads the payment; without an answer (offline) it sends nothing. Also: another refund on this payment is still open, see below |
 | `refund_outcome_unknown` | Every doubt: no reply, 5xx, 3xx, 408, or an earlier try of this refund that is still open |
 | `refund_partial` | A split refund: one part went back, a later one did not |
 
-**A refund without an answer.** The next try reads the payment at SumUp first.
+**A refund without an answer.** The next try reads the payment at SumUp first: its
+refund events and its rows in the transaction history (in the sandbox a refund
+was a row of its own).
 
-- The same refund again: one refund event of this amount at that moment means
-  that it went through. A refund of the whole payment is sent again, because SumUp
-  refuses more than what is left. A part refund is sent again only when it is
-  proven that the first one never went through: the payment can be read, 24 hours
-  have passed, no refund event is unexplained and SumUp's `refunded_amount` has
-  not changed.
-- A new refund on the same payment: if SumUp shows the first one and the amounts
-  are equal, the new refund **is** that one: it is recorded and nothing is sent.
-  (So if a customer really is due the same amount a second time, start that
-  refund once more.) With another amount the first one is closed and the new one
-  is sent. If SumUp shows nothing, only a refund of the whole payment is sent
-  before the 24 hours are over.
-- A refund that SumUp shows as pending stays unknown until SumUp changes it.
+- The same refund again: one refund of this amount at that moment means that it
+  went through. A refund of the whole payment is sent again, because SumUp refuses
+  more than what is left. A part refund is **never** sent again, however long ago
+  it was: SumUp not showing it proves nothing. It stays `refund_outcome_unknown`.
+- A new refund on the same payment: if SumUp shows the first one with another
+  amount, the first one is closed and the new one is sent. If SumUp shows nothing,
+  or a pending refund, nothing is sent: `refund_not_sent`. The sale stays usable and
+  cash is possible, but **look at SumUp before you pay cash**: the first refund may
+  have gone through. The first refund itself stays unknown. Only a refund of the
+  whole payment may still be tried when SumUp shows nothing pending.
+
+**The same amount a second time: the till says "refunded", but no money moves.** If
+SumUp shows an open refund and the new one has the same amount, the new one is
+recorded as that refund and nothing is sent. This keeps the shop from paying
+twice. If the customer really is due the same amount again, refund it once more.
+Till v0.45.0 has no place to show this: it reads only the transaction reference
+from an approved refund.
 
 **The way out for the shop, till v0.45.0.** While a refund is unknown the sale
 takes no other refund, cash neither.
@@ -156,17 +162,27 @@ takes no other refund, cash neither.
 2. Still unknown: look at the payment in the SumUp app or dashboard.
 3. Restart the till. The refund is then listed under Settings > Payments >
    Payments needing attention. A manager chooses "Mark as handled" (PIN).
-4. The money did not go back: refund again from the refund screen, by card (whole
-   payment, or a part after 24 hours) or in cash. The money did go back: refund the same amount by
-   card once more, the plugin only records it.
+4. The money did not go back: refund it in cash. A card refund of a part stays
+   blocked on this payment; one of the whole payment may still work.
+   The money did go back: do not pay again. A card refund of the same amount only
+   records it, once SumUp shows the first one to the plugin.
 
-A till with universal-till PR 3128 lists it at once, without a restart.
+**Do not refund in SumUp's own app instead.** The plugin does not record that refund
+and the till does not know it. SumUp then refuses a refund of the whole
+payment, and an open part refund stays blocked, so on the till only cash is left.
+
+**Do not go back to an older plugin version while a refund is open.** v1.13.0 and older
+do not read the new record and could send the refund a second time.
+
+A till with universal-till PR 3128 lists an unknown refund at once, without a restart.
 
 **A sale while the shop is offline.** The plugin asks for the reader's status before
 it starts a payment. No answer: nothing was sent, `network_error`, the basket is
 free and cash works. If the connection drops with the start request itself, the
 card may have been charged: `outcome_unknown`, the basket is locked, and Pay again
-once online settles it. If it never settles, check SumUp and clear the basket.
+once online settles it. Until the earlier payment is found, Pay again stays
+`outcome_unknown` whatever else is wrong (reader, key, currency, connection, test
+mode switched on). If it never settles, check SumUp and clear the basket.
 
 **Reader start refusals (v1.10.0, ut-docs#6961).** When SumUp refuses to start a
 reader checkout, the sale declines with a specific code the till shows in
