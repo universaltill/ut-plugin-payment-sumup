@@ -310,7 +310,7 @@ func (c *readerCharger) proven(reason string) readerOutcome {
 // no proof (sale.go): the try is closed as unproven, so the next Pay may start
 // afresh, but no try of this id says a verdict until SumUp shows this one.
 func (c *readerCharger) inferredEnd(rec attemptEntry) readerOutcome {
-	putAttempt(c.kv, inferred(rec, attemptEntry{ID: c.requestID}))
+	inferred(c.kv, rec, attemptEntry{ID: c.requestID}) // not written: the try stays open, as unknown
 	logf("sumup: the earlier try shows no payment and the reader is idle; not proven, so outcome_unknown")
 	return refusedReader("outcome_unknown")
 }

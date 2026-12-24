@@ -161,9 +161,10 @@ older tills do not send it). It comes with the next refund of the sale and count
 only for the refund it names:
 
 - *Refunded*: that refund is done. The new one is sent.
-- *Not refunded*: that refund is closed and the new one is sent, unless SumUp shows
-  that the first one was made or is pending, or cannot be asked. Then nothing is
-  sent: SumUp's record counts more than the choice.
+- *Not refunded*: that refund is closed and the new one is sent, unless SumUp
+  cannot be read completely, shows the first one made or pending, or shows any
+  refund of that amount that the till has not booked, at any time. Then nothing
+  is sent: SumUp's record counts more than the choice.
 
 **The way out for the shop, till v0.45.0.** While a refund is unknown the sale
 takes no other refund, cash neither.
@@ -190,7 +191,8 @@ A till with universal-till PR 3128 lists an unknown refund at once, without a re
 
 **A sale while the shop is offline.** The plugin asks for the reader's status before
 it starts a payment. No answer: nothing was sent, `network_error`, the basket is
-free and cash works. If the connection drops with the start request itself, the
+free and cash works (on Pay again after an unknown payment it is
+`outcome_unknown`, see below). If the connection drops with the start request itself, the
 card may have been charged: `outcome_unknown`, the basket is locked, and Pay again
 once online settles it. Until the earlier payment is found, Pay again stays
 `outcome_unknown` whatever else is wrong (reader, key, currency, connection, test
@@ -203,11 +205,13 @@ can still pay by card. But nothing proves that the first try took no money.
 So while SumUp does not show that try as failed or cancelled:
 
 - a card that pays on the new try is approved as usual;
-- a new try that fails or times out shows as **outcome unknown**, not as declined.
-  The basket stays locked. Before you take cash, check the payment in the SumUp
+- every other answer of the new try shows as **outcome unknown**: a refused
+  card, a time-out, no connection, a refused start, a missing key. The basket
+  stays locked. The till's payment check (outcome lookup) says "pending". Before you take cash, check the payment in the SumUp
   app or dashboard. A manager then clears it under Payments needing attention.
-- if the first try shows up as paid later, the next Pay approves that payment
-  and starts nothing new.
+- if the first try shows up as paid later, the next Pay approves that payment,
+  stops a later try that may still wait on the reader, and starts nothing new.
+- after three tries without proof no new one starts on that sale.
 
 **`not_charged` (v1.14.1).** A declined payment carries `"not_charged": true` only
 when SumUp showed every try of that payment as failed or cancelled. A till that

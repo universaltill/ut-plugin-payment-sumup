@@ -32,6 +32,9 @@ func statusHookFromSettings(get func(string) string, mk apiMaker, kv kvStore, cl
 				readerID: rec.Reader, start: clk.now(), caps: true, readOnly: true}
 			m = c.statusOf(rec, p)
 		}
+		if len(rec.Unproven) > 0 && m["outcome"] != "approved" {
+			m = map[string]any{"outcome": "pending"} // an earlier try has no proof (sale.go)
+		}
 	}
 	b, _ := json.Marshal(m)
 	return b, true

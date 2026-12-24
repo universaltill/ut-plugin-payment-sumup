@@ -135,7 +135,7 @@ func (c *goCharge) follow(clientID, txnCode string, seq int, until time.Duration
 }
 
 func (c *goCharge) run() readerOutcome {
-	if t := recheckUnproven(c.kv, c.requestID, func(ref string) (*transactionPollEntry, bool) {
+	if t := recheckUnproven(c.kv, c.requestID, c.inBudget, func(ref string) (*transactionPollEntry, bool) {
 		if strings.HasPrefix(ref, foreignPrefix) {
 			return c.lookupBy("foreign_transaction_id", ref)
 		}
@@ -176,7 +176,9 @@ func (c *goCharge) try() readerOutcome {
 		} else if t != nil || now.Sub(time.Unix(rec.At, 0)) < settleWindow {
 			return refusedReader("outcome_unknown") // pending, or too early to say it never started
 		}
-		putAttempt(c.kv, inferred(rec, rec)) // only the inference says it never started (sale.go)
+		if !inferred(c.kv, rec, rec) { // only the inference says it never started (sale.go)
+			return refusedReader("outcome_unknown")
+		}
 	}
 	// An earlier try may still be open here: it does not show and we send the
 	// same id again. Nothing below settles it, so no refusal may close it.

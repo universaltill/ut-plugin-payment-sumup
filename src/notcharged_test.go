@@ -147,7 +147,7 @@ func TestEveryVerdictIsHeldBack(t *testing.T) {
 			t.Errorf("%s: %+v", code, out)
 		}
 	}
-	for _, code := range []string{"cancelled", "cancelled_on_terminal", "declined", "card_declined", "insufficient_funds", "expired_card", "pin_required", "reader_timeout", "payment_failed"} {
+	for _, code := range []string{"failed", "cancelled", "cancelled_on_terminal", "declined", "card_declined", "insufficient_funds", "expired_card", "pin_required", "reader_timeout", "payment_failed"} {
 		if !verdictCodes[code] {
 			t.Errorf("%s is missing", code)
 		}
@@ -208,5 +208,103 @@ func TestInferredEndAtTheFirstLook(t *testing.T) {
 	}
 	if rec, _ := findAttempt(kv, "a"); len(rec.Unproven) != 1 || rec.Ref != "" {
 		t.Errorf("record: %+v", rec)
+	}
+}
+
+// The history has more rows than one page: the next link is followed.
+func TestHistoryFollowsTheNextPage(t *testing.T) {
+	pages := 0
+	api := apiFunc(func(m, p string, b []byte) ([]byte, int, bool) {
+		pages++
+		if strings.Contains(p, "oldest_ref=r100") {
+			return []byte(`{"items":[{"id":"x","transaction_code":"TX","type":"REFUND","status":"SUCCESSFUL","amount":-5.0,"timestamp":"2026-12-24T10:00:00Z"}],"links":[]}`), 200, true
+		}
+		items := []string{`{"id":"p","transaction_code":"TX","type":"PAYMENT","status":"SUCCESSFUL","amount":12.5}`}
+		for len(items) < historyLimit {
+			items = append(items, `{"id":"o","transaction_code":"OTHER","type":"PAYMENT"}`)
+		}
+		return []byte(`{"items":[` + strings.Join(items, ",") + `],"links":[{"rel":"next","href":"limit=100&oldest_ref=r100&transaction_code=TX"}]}`), 200, true
+	})
+	rows, ok := refundRows(api, "M", "TX")
+	if !ok || len(rows) != 1 || rows[0].minor != 500 || pages != 2 {
+		t.Errorf("ok=%v rows=%+v pages=%d", ok, rows, pages)
+	}
+	// A next link that never ends: not known.
+	loop := apiFunc(func(m, p string, b []byte) ([]byte, int, bool) {
+		return []byte(`{"items":[{"id":"p","transaction_code":"TX","type":"PAYMENT"}],"links":[{"rel":"next","href":"/v2.1/merchants/M/transactions/history?oldest_ref=a"}]}`), 200, true
+	})
+	if _, ok := refundRows(loop, "M", "TX"); ok {
+		t.Error("an endless history was taken as complete")
+	}
+}
+
+// goneAndIdle needs an idle reader: a busy one is no inference.
+func TestBusyReaderIsNoInferenceWithThePreview(t *testing.T) {
+	clk, f, kv := newWorld()
+	f.getCheckoutBad = true
+	runWait(t, newCapsCharger(f, kv, "a", 165*time.Second), clk)
+	f.stuckState = "WAITING_FOR_CARD"
+	for i := 0; i < 3; i++ {
+		clk.sleep(2 * time.Minute)
+		if out := runWait(t, newCapsCharger(f, kv, "a", 285*time.Second), clk); out.reason != "outcome_unknown" || len(f.checkouts) != 1 {
+			t.Fatalf("%+v checkouts=%d", out, len(f.checkouts))
+		}
+		if rec, _ := findAttempt(kv, "a"); rec.Ref == "" || len(rec.Unproven) != 0 {
+			t.Fatalf("closed by a busy reader: %+v", rec)
+		}
+	}
+}
+
+// Go: within 90 s of the start nothing is sent again and nothing is inferred;
+// from 90 s on the start is sent again and the first try is unproven.
+func TestGoNinetySecondWindow(t *testing.T) {
+	for _, c := range []struct {
+		age  int64
+		sent bool
+	}{{30, false}, {89, false}, {90, true}, {600, true}} {
+		kv := memKV{}
+		clk := &fakeClock{t: time.Unix(sentUnix, 0)}
+		putAttempt(kv, attemptEntry{ID: "a", Ref: goPrefix + "a-1", Seq: 1, At: sentUnix - c.age})
+		posts := 0
+		api := apiFunc(func(m, p string, b []byte) ([]byte, int, bool) {
+			switch {
+			case m == "POST":
+				posts++
+				return nil, 0, false
+			case strings.HasSuffix(p, "/status"):
+				return []byte(`{"data":{"status":"ONLINE","state":"IDLE"}}`), 200, true
+			}
+			return nil, 404, true
+		})
+		g := &goCharge{api: api, clk: clk, kv: kv, affiliateKey: "k", merchantCode: "M", readerID: "r", requestID: "a", currency: "GBP", amount: 100, start: clk.t}
+		out := g.run()
+		rec, _ := findAttempt(kv, "a")
+		if out.reason != "outcome_unknown" || (posts > 0) != c.sent || (len(rec.Unproven) > 0) != c.sent {
+			t.Errorf("age %d: %+v posts=%d record=%+v", c.age, out, posts, rec)
+		}
+	}
+}
+
+// At most maxUnproven tries without proof; then nothing new starts.
+func TestUnprovenTriesAreCapped(t *testing.T) {
+	clk, f, kv := newWorld()
+	putAttempt(kv, attemptEntry{ID: "a", Ref: "ctx-z", At: clk.t.Unix() - 600, Unproven: []string{"u1", "u2", "u3"}})
+	n := len(f.checkouts)
+	if out := runReader(t, newReaderCharger(f, kv, "a"), clk); out.reason != "outcome_unknown" || len(f.checkouts) != n {
+		t.Errorf("%+v checkouts=%d", out, len(f.checkouts))
+	}
+}
+
+func TestNextPageForms(t *testing.T) {
+	base := "/v2.1/merchants/M/transactions/history"
+	for href, want := range map[string]string{
+		"https://api.sumup.com/v2.1/merchants/M/transactions/history?oldest_ref=a": base + "?oldest_ref=a",
+		"/v2.1/merchants/M/transactions/history?oldest_ref=a":                      base + "?oldest_ref=a",
+		"transactions/history?limit=2&oldest_ref=xyz":                              base + "?limit=2&oldest_ref=xyz",
+		"limit=100&oldest_ref=r":                                                   base + "?limit=100&oldest_ref=r",
+	} {
+		if got := nextPage(base, href); got != want {
+			t.Errorf("%s -> %s", href, got)
+		}
 	}
 }

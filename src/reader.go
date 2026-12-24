@@ -137,10 +137,34 @@ func isFailed(t *transactionPollEntry) bool {
 // reader prompts for a tip depends on the merchant's own SumUp settings; see
 // README "Tips".
 func (c *readerCharger) run() readerOutcome {
-	if t := recheckUnproven(c.kv, c.requestID, c.lookup); t != nil {
+	if t := recheckUnproven(c.kv, c.requestID, c.canCall, c.lookup); t != nil {
+		c.stopLater()
 		return paidReader(t)
 	}
 	return finishSale(c.kv, c.requestID, c.try())
+}
+
+// stopLater: an earlier try turned up paid. A later try of the same payment
+// that may still wait on the reader is stopped, so it cannot take a second
+// card. If SumUp already shows it paid too, both are logged for the shop.
+func (c *readerCharger) stopLater() {
+	rec, found := findAttempt(c.kv, c.requestID)
+	if !found || rec.Ref == "" {
+		return
+	}
+	on := *c
+	if rec.Reader != "" {
+		on.readerID = rec.Reader
+	}
+	if on.canCall() {
+		on.api.call("POST", on.readerPath("terminate"), nil)
+	}
+	if on.canCall() {
+		if t, ok := on.lookup(rec.Ref); ok && t != nil && t.Status == "SUCCESSFUL" {
+			logf("sumup: WARNING two payments for one sale: %s and %s; refund one in SumUp", maskRef(rec.Unproven[0]), maskRef(t.ID))
+		}
+	}
+	putAttempt(c.kv, attemptEntry{ID: c.requestID, Unproven: rec.Unproven})
 }
 
 func (c *readerCharger) try() readerOutcome {
@@ -158,11 +182,13 @@ func (c *readerCharger) try() readerOutcome {
 		if done {
 			return out
 		}
-		next := attemptEntry{ID: c.requestID}
 		if guessed {
-			next = inferred(rec, next) // sale.go: no later verdict for this id
+			if !inferred(c.kv, rec, attemptEntry{ID: c.requestID}) { // sale.go: no later verdict for this id
+				return refusedReader("outcome_unknown")
+			}
+		} else {
+			putAttempt(c.kv, attemptEntry{ID: c.requestID})
 		}
-		putAttempt(c.kv, next)
 		if c.elapsed() > retryStartBudget {
 			return refusedReader("previous_attempt_settled")
 		}

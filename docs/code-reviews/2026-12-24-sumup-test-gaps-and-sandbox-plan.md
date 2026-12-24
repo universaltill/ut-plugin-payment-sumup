@@ -75,3 +75,23 @@ Mutation check, in a complete copy, the unchanged code passing first:
 Run in the till's real plugin runtime (universal-till, scratch test): offline, reply lost (unknown), a new refund of the
 same amount (`refund_not_sent`), the lost one repeated (approved), the new one (sent), a second lost one, `closed_refunds`
 "refunded" (the new one is sent), its repeat (answered from the record, no call).
+
+## Independent review of PR 36 (at 5863808): findings and fixes
+
+The reviewer's tests are in `src/review36_test.go`; all failed before the fixes (red output kept by the builder).
+
+| Finding | Fix |
+|---|---|
+| H1: after the inference only verdict codes were held back; `failed` (refused card, preview off), `reader_start_failed`, `network_error`, `no_affiliate_key`, `previous_attempt_settled` got through, and till v0.45.0 frees on all of them | With an unproven try on record every answer but approved is `outcome_unknown` (`finishSale`); `failed` in the code list; README corrected |
+| M1: the status hook said declined or cancelled beside an unproven try | Pending while `Unproven` is not empty (approved stays approved) |
+| M2: "not refunded" freed the payment and a second 500 went out when the history could not be read, when two equal refunds fell in the window, and with a till clock ten minutes off | Blocked when `tx.unclear`, and when SumUp shows more refunds of that amount, at any time, than the till has made (`unbooked`) |
+| L1: a failed record write let a new checkout start and answer `reader_timeout` with `not_charged` | `inferred` returns false: nothing starts, `outcome_unknown` |
+| L2: a paid unproven try was approved while a later checkout could still take a card | `stopLater`: terminate it first; two payments are logged |
+| L4: the list and its lookups were unbounded | At most 3 (`maxUnproven`); lookups only while `canCall`/`inBudget` |
+| L4: no tests for the idle-reader condition (preview on) and the Go 90 s window | `TestBusyReaderIsNoInferenceWithThePreview`, `TestGoNinetySecondWindow` |
+| L4: the history asked for 100 rows and followed no next page | `refundRows` follows `next` up to 5 pages; a full page without a link stays unknown |
+| L4: `minor_unit` is not in SumUp's create-checkout schema | Noted in the sandbox plan |
+| Reviewer test: the same refund id run twice at once sent twice | `sendOnce` reads its own record again after the GET and sends nothing if it changed |
+
+Not changed: SumUp documents no way to stop a Go payment, so L2 applies to the Solo reader only.
+

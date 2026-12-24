@@ -184,7 +184,16 @@ func refundLegs(api sumupAPI, merchantCode string, st refundStore, p eventPayloa
 		if rec.Legs[i].State != "" {
 			continue
 		}
-		done, _, reason := st.sendOnce(api, merchantCode, p.EventID, l.Ref, l.Amount, beside[i], func(state string) error { return set(i, state, 0) })
+		done, _, reason := st.sendOnce(api, merchantCode, p.EventID, l.Ref, l.Amount, beside[i], func(state string) error { return set(i, state, 0) }, func() bool {
+			stored, found, err := st.byID(p.EventID)
+			switch {
+			case err != nil:
+				return false
+			case p.EventID == "" || !found || !stored.started():
+				return !rec.started()
+			}
+			return sameLegStates(stored.Legs, rec.Legs)
+		})
 		if done {
 			logf("sumup: REFUNDED %d on %s", l.Amount, maskRef(l.Ref))
 			continue
@@ -198,4 +207,17 @@ func refundLegs(api sumupAPI, merchantCode string, st refundStore, p eventPayloa
 	rec.State = refundDone
 	save()
 	return legs[0].Ref, ""
+}
+
+// sameLegStates: the stored record is the one this call has in hand.
+func sameLegStates(a, b []legRecord) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].State != b[i].State {
+			return false
+		}
+	}
+	return true
 }

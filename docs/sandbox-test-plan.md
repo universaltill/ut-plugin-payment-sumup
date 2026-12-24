@@ -101,6 +101,14 @@ devplugins till of v0.45.1 or later. Open the virtual reader on
 | 11: `cancelled` together with `payment_status` cancelled, and the payment went through | Do not switch the preview on |
 | 2 to 6 and 9 to 19 as expected | The preview may go on for one pilot shop with a real Solo |
 
+## Also look at
+
+- **`minor_unit`** in the checkout body (step 2, `src/reader.go`) is not in SumUp's create-checkout schema. The sandbox took
+  it on 2026-11-17. Check that the amount is still right without it and with it; if SumUp starts to refuse unknown fields,
+  remove it.
+- **The history's `next` link** (step 3, `show`): note its exact form. The plugin reads a full URL, a path, a path relative
+  to the merchant (`transactions/history?...`) or only a query (`refundRows`, `nextPage` in `src/refundproof.go`).
+
 ## Not provable in this sandbox
 
 A real card and PIN, the Solo's own tip screen and software version, the menu lock (`PATCH .../settings`), printing, SumUp Go (only

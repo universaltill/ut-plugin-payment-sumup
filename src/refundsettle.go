@@ -59,7 +59,9 @@ func (st refundStore) settleOthers(api sumupAPI, merchantCode, id, ref string, a
 			err = st.update(p, func(l *legRecord) { l.State, l.Ev, l.Amount = refundFound, ev, amount })
 		case pending:
 			blocked = true
-		case decision == "not_refunded": // and SumUp shows nothing else; void: a late repeat of it is not sent
+		case decision == "not_refunded" && (tx.unclear || st.unbooked(tx, ref, id, l.Amount)):
+			blocked = true // SumUp's record counts more than the choice
+		case decision == "not_refunded": // void: a late repeat of it is not sent
 			err = st.update(p, func(l *legRecord) { l.State = refundVoid })
 		case whole:
 			if beside == nil {
@@ -74,6 +76,31 @@ func (st refundStore) settleOthers(api sumupAPI, merchantCode, id, ref string, a
 		}
 	}
 	return beside, blocked || st.sameAmountFound(id, ref, amount)
+}
+
+// unbooked: SumUp shows more refunds of amount on ref, at any time, than this
+// till has as made. A wrong clock or a second refund in the same minute must not
+// hide one (review of PR 36). A refund without an amount counts for every amount.
+func (st refundStore) unbooked(tx txView, ref, id string, amount int64) bool {
+	parts, err := st.on(ref, id)
+	if err != nil {
+		return true
+	}
+	seen, booked := 0, 0
+	for _, e := range tx.refunds {
+		if e.minor == 0 || amount == 0 || e.minor == amount {
+			seen++
+		}
+	}
+	for _, p := range parts {
+		switch l := p.get(); l.State {
+		case refundDone, refundFound, refundTaken:
+			if l.Amount == amount || l.Amount == 0 {
+				booked++
+			}
+		}
+	}
+	return seen > booked
 }
 
 func decisionOn(closed []closedRefund, id string) string {
@@ -175,9 +202,12 @@ func (st refundStore) voidBeside(ref, id string) {
 // sendOnce sends one refund of this till: SumUp answers, the record is stored
 // and read back, no other refund of the payment started meanwhile. mark stores
 // the state of this refund; "" = nothing was sent.
-func (st refundStore) sendOnce(api sumupAPI, merchantCode, id, ref string, amount int64, beside map[string]bool, mark func(state string) error) (done, tooLarge bool, reason string) {
+func (st refundStore) sendOnce(api sumupAPI, merchantCode, id, ref string, amount int64, beside map[string]bool, mark func(state string) error, unchanged func() bool) (done, tooLarge bool, reason string) {
 	if !sumupAnswers(api, transactionPath(merchantCode, ref)) {
 		return false, false, declineRefundNotSent
+	}
+	if !unchanged() { // the same refund id ran meanwhile (review of PR 36): never a second request
+		return false, false, declineRefundUnknown
 	}
 	if err := mark(refundSending); err != nil {
 		mark("")
