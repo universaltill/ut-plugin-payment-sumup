@@ -122,7 +122,7 @@ func TestManifestDeclaresWaitCancelAndTheRefundSwitch(t *testing.T) {
 		} `json:"settings"`
 	}
 	readJSON(t, "../manifest.json", &m)
-	if m.Entries[0].Config["authorize_wait_seconds"] != 225.0 {
+	if m.Entries[0].Config["authorize_wait_seconds"] != 285.0 {
 		t.Errorf("config %v", m.Entries[0].Config)
 	}
 	cancel, legacy := false, false

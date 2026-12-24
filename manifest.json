@@ -30,7 +30,7 @@
       "sort_order": 5,
       "trigger_event": "payment.sumup.requested",
       "config": {
-        "authorize_wait_seconds": 225
+        "authorize_wait_seconds": 285
       }
     }
   ],
