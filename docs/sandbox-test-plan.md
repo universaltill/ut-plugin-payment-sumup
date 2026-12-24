@@ -80,7 +80,7 @@ devplugins till of v0.45.1 or later. Open the virtual reader on
 |---|---|---|---|
 | 13 | Pair on the setup card, sell 10.00, press Pay on the reader after 40 s | Paid; card lines on the receipt | The longer wait and the receipt |
 | 14 | Sell 5.00, press Cancel on the till | "Cancelled" within about 70 s; the basket is open | Cancel, end to end |
-| 15 | Sell 11.00 | A failed payment, basket open, never "paid" | A refused card, end to end |
+| 15 | Sell 11.00 | A failed payment, basket open, never "paid"; in the till log the decline has `"not_charged":true` | A refused card, end to end, and when `not_charged` is sent |
 | 16 | Refund 3.00 of sale 13 by card, then 3.00 again | Two refunds at SumUp | Two real refunds of the same amount are both sent |
 | 17 | Network off; refund 2.00 of sale 13; network on; same refund again | First: refused, nothing at SumUp. Then: refunded once | `refund_not_sent` is true |
 | 18 | Sell 4.00; network off while the reader waits; press Pay on the reader; network on; Pay again on the till | First "may have been charged", basket locked. Then paid, **one** payment at SumUp | An unknown payment is settled, never charged twice |

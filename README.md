@@ -141,19 +141,29 @@ was a row of its own).
   went through. A refund of the whole payment is sent again, because SumUp refuses
   more than what is left. A part refund is **never** sent again, however long ago
   it was: SumUp not showing it proves nothing. It stays `refund_outcome_unknown`.
-- A new refund on the same payment: if SumUp shows the first one with another
-  amount, the first one is closed and the new one is sent. If SumUp shows nothing,
-  or a pending refund, nothing is sent: `refund_not_sent`. The sale stays usable and
-  cash is possible, but **look at SumUp before you pay cash**: the first refund may
-  have gone through. The first refund itself stays unknown. Only a refund of the
-  whole payment may still be tried when SumUp shows nothing pending.
+- A new refund on the same payment while the first one is not settled:
+  - SumUp shows the first one, **same amount**: nothing is sent, `refund_not_sent`.
+    The new one is probably meant as the first one, and sending it could pay twice.
+  - SumUp shows the first one, another amount: the new one is sent.
+  - SumUp shows nothing, or a pending refund: nothing is sent, `refund_not_sent`.
+    Only a refund of the whole payment may still be tried when nothing is pending.
 
-**The same amount a second time: the till says "refunded", but no money moves.** If
-SumUp shows an open refund and the new one has the same amount, the new one is
-recorded as that refund and nothing is sent. This keeps the shop from paying
-twice. If the customer really is due the same amount again, refund it once more.
-Till v0.45.0 has no place to show this: it reads only the transaction reference
-from an approved refund.
+  After `refund_not_sent` the sale stays usable and cash is possible, but **look at
+  SumUp before you pay cash**: the first refund may have gone through.
+
+**"Refunded" is only said for the refund that was made.** The plugin never reports an
+older refund as the success of a new one (v1.14.0 did). The older one is settled by
+repeating it, or by the manager's decision. After that a second refund of the same
+amount is a real one and is sent.
+
+**The manager's decision** (`closed_refunds`, from a till with universal-till PR 3139;
+older tills do not send it). It comes with the next refund of the sale and counts
+only for the refund it names:
+
+- *Refunded*: that refund is done. The new one is sent.
+- *Not refunded*: that refund is closed and the new one is sent, unless SumUp shows
+  that the first one was made or is pending, or cannot be asked. Then nothing is
+  sent: SumUp's record counts more than the choice.
 
 **The way out for the shop, till v0.45.0.** While a refund is unknown the sale
 takes no other refund, cash neither.
@@ -162,10 +172,12 @@ takes no other refund, cash neither.
 2. Still unknown: look at the payment in the SumUp app or dashboard.
 3. Restart the till. The refund is then listed under Settings > Payments >
    Payments needing attention. A manager chooses "Mark as handled" (PIN).
+   Do this only when repeating did not help: a refund marked as handled cannot be
+   repeated, and the till does not record that the money went back.
 4. The money did not go back: refund it in cash. A card refund of a part stays
    blocked on this payment; one of the whole payment may still work.
-   The money did go back: do not pay again. A card refund of the same amount only
-   records it, once SumUp shows the first one to the plugin.
+   The money did go back: do not pay again. A card refund of the same amount is
+   refused with `refund_not_sent`.
 
 **Do not refund in SumUp's own app instead.** The plugin does not record that refund
 and the till does not know it. SumUp then refuses a refund of the whole
@@ -183,6 +195,24 @@ card may have been charged: `outcome_unknown`, the basket is locked, and Pay aga
 once online settles it. Until the earlier payment is found, Pay again stays
 `outcome_unknown` whatever else is wrong (reader, key, currency, connection, test
 mode switched on). If it never settles, check SumUp and clear the basket.
+
+**Pay again after a payment that was never found (v1.14.1).** Sometimes SumUp
+never shows the first try at all: no payment, no failure. After 90 seconds with
+an idle reader the plugin starts a new payment on Pay again, so the customer
+can still pay by card. But nothing proves that the first try took no money.
+So while SumUp does not show that try as failed or cancelled:
+
+- a card that pays on the new try is approved as usual;
+- a new try that fails or times out shows as **outcome unknown**, not as declined.
+  The basket stays locked. Before you take cash, check the payment in the SumUp
+  app or dashboard. A manager then clears it under Payments needing attention.
+- if the first try shows up as paid later, the next Pay approves that payment
+  and starts nothing new.
+
+**`not_charged` (v1.14.1).** A declined payment carries `"not_charged": true` only
+when SumUp showed every try of that payment as failed or cancelled. A till that
+knows the field can then tell the cashier that no money was taken. Older tills
+ignore it, and the cashier sees the same decline as before.
 
 **Reader start refusals (v1.10.0, ut-docs#6961).** When SumUp refuses to start a
 reader checkout, the sale declines with a specific code the till shows in
@@ -277,7 +307,10 @@ With it on (v1.14.0):
   can show a transaction 40 seconds late (sandbox, 2026-11-17), so an end
   without one is believed only after 60 seconds, counted across taps on Pay.
   Without that proof it stays `outcome_unknown`, and the next tap on Pay
-  settles it first and never starts a second payment by itself.
+  settles it first and never starts a second payment by itself. If SumUp has
+  no checkout to ask about and the reader has been idle for a minute, that try
+  ends `outcome_unknown` too (v1.14.1; before, `reader_timeout`): see "Pay again
+  after a payment that was never found".
 - **Outcome lookup** (hook `payment.sumup.status`): what SumUp knows about a
   payment whose outcome the till does not know. Built against the proposed
   contract text of ut-docs#6577; no released till calls it yet.

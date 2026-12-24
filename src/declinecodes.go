@@ -50,7 +50,7 @@ func safeRefundCode(st refundStore, eventID, code string) string {
 // currency). It says nothing about an earlier try of the same payment that is
 // still open.
 func earlySaleCode(kv kvStore, requestID, code string) string {
-	if rec, found := findAttempt(kv, requestID); found && rec.Ref != "" {
+	if rec, found := findAttempt(kv, requestID); found && (rec.Ref != "" || len(rec.Unproven) > 0) {
 		return "outcome_unknown"
 	}
 	return code

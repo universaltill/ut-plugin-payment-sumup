@@ -31,7 +31,8 @@ the receipt, Go polling until final, the till's own tip sent to Go, own texts fo
 1. **Money, live:** `settleRefund` / `provenRefund` (`src/refundproof.go`). A match needs one event, same amount,
    60 s before to 120 s after we sent it. A refund of the same amount made on the SumUp dashboard or another till
    in that window, while ours was lost AND not applied, would be taken for ours. A wrong till clock gives "unknown".
-   **A new refund of the same amount as an open one that SumUp shows is recorded, not sent.** So a second, really
+   **v1.14.0 only; changed in v1.14.1, see `2026-12-24-sumup-test-gaps-and-sandbox-plan.md`:** a new refund of the same
+   amount as an open one that SumUp shows is recorded, not sent. So a second, really
    wanted refund of the same amount must be started once more. The other choice would pay twice.
 2. SumUp's refund events are documented, not proven: the 2026-11-17 sandbox lookup did not show a refund on the
    transaction. Then a retry says `refund_outcome_unknown` more often than before: safe, but the shop must look at SumUp.
@@ -111,7 +112,7 @@ See `2026-12-24-sumup-test-gaps-and-sandbox-plan.md` for the repeated check.
 | **Release blocker:** an open part refund ended after 24 hours when SumUp did not show it; a null or missing `refunded_amount` read as 0, a REFUND row was ignored (1000 paid for 500). The rule came from the second review's request | Rule removed. Nothing ends by time; a missing field is not known; a REFUND history row counts as a refund | `TestOpenPartNeverEndsByTime` (red: 1000 for 500 in 12 variants), `TestRefundRowIsProof`, `TestRefundRowsThatProveNothing` |
 | README step 4 and risk 9 were wrong after a refund in SumUp's app; downgrade not mentioned | Texts above | - |
 | A second real refund of the same amount shows success and sends nothing | Till v0.45.0 reads only the transaction reference of an approved refund, so no text can be shown: README. For the contract: the till sends the amount it has already booked as refunded on each payment | - |
-| Four mutations survived | Tests | `TestOpenBeside`, `TestAdoptNeverUsesAnEventTwice`, `TestPaymentRowIsNoRefund`, `TestBothOldListsAreRead` |
+| Four mutations survived | Tests | `TestOpenBeside`, `TestEventThatWasToldDoesNotBlock` (named `TestAdoptNeverUsesAnEventTwice` until v1.14.1), `TestPaymentRowIsNoRefund`, `TestBothOldListsAreRead` |
 | Till: Pay again with an open payment got codes that free the sale (found: SumUp Go without key, offline, or a refused resend, which also dropped the record; test mode switched on approved it) | Always `outcome_unknown` until settled | `src/payagain_test.go` |
 | Till: a blocked new refund was unknown, an endless loop of locked sales on v0.45.0 | `refund_not_sent` if that id was never sent | `TestBlockedNewRefundFreesTheSaleButNotTheOpenOne` |
 

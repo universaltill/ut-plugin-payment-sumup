@@ -254,7 +254,7 @@ func (c *readerCharger) settleCaps(rec attemptEntry) readerOutcome {
 	}
 	if t == nil {
 		if t = c.checkoutEnd(&rec); t == nil && c.goneAndIdle(&rec) {
-			return c.ended("reader_timeout")
+			return c.inferredEnd(rec)
 		}
 	}
 	if t == nil || t.Status != "SUCCESSFUL" && !isFailed(t) {
@@ -262,14 +262,14 @@ func (c *readerCharger) settleCaps(rec attemptEntry) readerOutcome {
 			c.api.call("POST", c.readerPath("terminate"), nil)
 		}
 		if t = c.awaitTransaction(&rec, c.elapsed()+endReads); t == nil && c.canCall() && c.goneAndIdle(&rec) {
-			return c.ended("reader_timeout")
+			return c.inferredEnd(rec)
 		}
 	}
 	switch {
 	case t != nil && t.Status == "SUCCESSFUL":
 		return paidReader(t)
 	case isFailed(t):
-		return c.ended(c.endCode(t))
+		return c.proven(c.endCode(t))
 	}
 	return refusedReader("outcome_unknown")
 }
@@ -297,4 +297,20 @@ func (c *readerCharger) ended(reason string) readerOutcome {
 		putAttempt(c.kv, attemptEntry{ID: c.requestID})
 	}
 	return refusedReader(reason)
+}
+
+// proven: SumUp showed this try FAILED or CANCELLED (not_charged, sale.go).
+func (c *readerCharger) proven(reason string) readerOutcome {
+	out := c.ended(reason)
+	out.notCharged = true
+	return out
+}
+
+// inferredEnd: no checkout to ask about, the reader idle for a minute. That is
+// no proof (sale.go): the try is closed as unproven, so the next Pay may start
+// afresh, but no try of this id says a verdict until SumUp shows this one.
+func (c *readerCharger) inferredEnd(rec attemptEntry) readerOutcome {
+	putAttempt(c.kv, inferred(rec, attemptEntry{ID: c.requestID}))
+	logf("sumup: the earlier try shows no payment and the reader is idle; not proven, so outcome_unknown")
+	return refusedReader("outcome_unknown")
 }

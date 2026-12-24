@@ -1,8 +1,54 @@
-# Review record: SumUp test gaps and sandbox plan (v1.14.1)
+# Review record: SumUp refunds follow the contract, test gaps, sandbox plan (v1.14.1)
 
-Epic ut-docs#8546, after PR 35. **No behaviour change**: tests and documents only. Independent review: pending.
+Epic ut-docs#8546, after PR 35. **Refund behaviour changes** (first section); the rest is tests and documents.
+Independent review: pending.
 
-## What was wrong
+## Behaviour change: an older refund is never the success of a new one
+
+Contract, ut-docs PR 8775 (still a proposal): *approved* without sending only when the refund can be tied to **this** event id.
+
+| Case | v1.14.0 | Now |
+|---|---|---|
+| New refund, SumUp shows an older open one of the same amount | Approved, nothing sent | `refund_not_sent`, nothing sent |
+| New refund of the whole payment refused with "nothing left", an older open one exists | Approved | `refund_denied`; the older one stays open for its own retry |
+| The older refund is repeated | Unknown for good | Approved (SumUp shows it); then a new one of the same amount is sent |
+| Whole refund sent again after no answer, "nothing left", another refund of this till on the payment | Approved | Unknown: it can be the other one |
+| v1.13.0 record without an amount, repeated with another amount than SumUp shows | - | Unknown |
+| `closed_refunds`: `refunded` | Not read | That record is done and keeps its claim on SumUp's event; the new one is sent |
+| `closed_refunds`: `not_refunded` | Not read | That record is closed, the new one is sent; but not if SumUp shows it as made or pending, or cannot be asked |
+
+**Can it send twice?** A part refund is sent only if no other refund on the payment is open, or shown by SumUp with the same
+amount and not told to the till. A closed id is never sent again. The one new way to send is the manager's choice, and SumUp's
+record overrules a wrong "not refunded" where SumUp shows the refund. Where SumUp does not show it, the manager's word counts.
+
+**Can the sale stay stuck?** No answer about the older refund locks the sale for the new id. The older one ends by its own
+retry or by the decision. Left over: on a till without `closed_refunds`, after "Mark as handled" the older id is never
+repeated, so a card refund of that amount (or, if SumUp does not show it, any part) stays `refund_not_sent`; cash works.
+
+**Not used:** `original_payments[].refunded_amount`. `closed_refunds` decides exactly; a total cannot say which refund it was.
+It would only help when a decision is older than 90 days.
+
+**To judge:** the contract says "forget a `not_refunded` one"; we do not when SumUp shows the money went back. Asked in
+ut-docs PR 8775, with a proposal for a fixed reason code that the till words itself.
+
+Red first (`src/refundclosed_test.go`): `refund e2 of 500: "" posts=1 back=500, want "refund_not_sent"`; undated record:
+`refund e1 of 500: "" ..., want "refund_outcome_unknown"`.
+
+## Pay again and `not_charged` (till side, universal-till PR 3128; ut-docs PR 8775)
+
+The till frees a locked sale on a verdict code. Three places closed an earlier try only by inference: `settleEarlier`
+(no transaction, 90 s, reader idle, preview off), `goneAndIdle` (preview on; answered `reader_timeout`), and the Go resend
+after 90 s. Now such a try goes into `attemptEntry.Unproven`, and no later try of that request id answers a verdict code or
+`not_charged` until SumUp shows the try FAILED or CANCELLED (`src/sale.go`). Every Pay looks again; one found paid is
+approved and nothing new starts.
+
+`"not_charged": true` (agreed by the coordinator) is sent only on a decline where SumUp showed FAILED or CANCELLED for every
+try: `proven` in the Solo flow, `verdict` in the Go flow. Never on an early refusal, an offline start or an inference.
+
+Cost: after an inferred try, a fresh try that fails keeps the sale locked (`outcome_unknown`) until a manager clears it.
+A card that pays still works. Red first (`src/notcharged_test.go`): `reason:reader_timeout ... want outcome_unknown`,
+Go `reason:payment_failed`, `not_charged` missing.
+
 
 The record of PR 35 said that every mutation of the new refund rules fails a test. The check ran in a copy without
 `scripts/` and `setup-manifest.json`; there one unrelated test always fails, so every mutation looked killed. Repeated in a
@@ -17,15 +63,4 @@ complete copy, with the unchanged code passing first: 81 mutations, 55 killed, 2
   the rules were right, only not held by a test.
 - `docs/sandbox-test-plan.md`. Its shell code was run against a local stand-in, not against SumUp.
 
-Result now: 81 mutations, 78 killed. The other three change no answer: an unreadable payment is never "whole"; a refund of
-all that SumUp took is safe through SumUp's own limit; a status answer without an amount is "pending" in both cases.
-
-## Open: the contract changed after PR 35 was approved (ut-docs PR 8775, still a proposal)
-
-1. **`adopt` does not follow the new text.** It says: answer *approved* without sending only when that refund can be tied to **this**
-   event id, otherwise unknown and a manager decides. We approve a new refund from an older open one of the same amount.
-   With `original_payments[].refunded_amount` (no released till sends it) this can be decided properly.
-2. `closed_refunds` (the manager's decision) is not read yet; it ends the block described in risk 10 of PR 35's record.
-3. No text is sent yet. The proposal has `receipt_text` on a refused refund, but it is a slip printed under "no money was sent
-   back", worded by the plugin, and our texts would be English only. For an adopted refund there is no field at all.
-   Needed: a fixed reason code that the till words itself, on `.refund` answers, approved ones included.
+@@MUT@@
