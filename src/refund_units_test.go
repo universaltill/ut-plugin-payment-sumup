@@ -98,7 +98,7 @@ func TestRefundOldRecordStillWorksOnV1(t *testing.T) {
 }
 
 // refundOne's status handling (main's v1.11.0 behaviour, pinned directly): a
-// 5xx may have been applied, so it is "network_error" (unknown), never a
+// 5xx may have been applied, so it is refund_outcome_unknown, never a
 // definite decline; only 409/422 are "too large" (a split refund may move on).
 func TestRefundOneServerErrorIsUnknownAndOnly409Or422AreTooLarge(t *testing.T) {
 	for _, c := range []struct {
@@ -113,7 +113,7 @@ func TestRefundOneServerErrorIsUnknownAndOnly409Or422AreTooLarge(t *testing.T) {
 		st := c.status
 		api := bareAPI{func(string, string, []byte) ([]byte, int, bool) { return []byte(`{"title":"x"}`), st, true }}
 		done, tooLarge, reason := refundOne(api, testMerchant, "txn-1", 500)
-		if done || tooLarge != c.tooLarge || (reason == "network_error") != c.unknown || reason == "" {
+		if done || tooLarge != c.tooLarge || (reason == declineRefundUnknown) != c.unknown || reason == "" {
 			t.Errorf("%d: done=%v tooLarge=%v reason=%q", c.status, done, tooLarge, reason)
 		}
 	}

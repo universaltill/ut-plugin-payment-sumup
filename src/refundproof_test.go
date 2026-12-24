@@ -67,7 +67,7 @@ func TestRefundRetryIsProvenByTheTransactionsRefundEvent(t *testing.T) {
 	} {
 		api := &proofSumUp{postReply: lost, events: c.events}
 		kv, links := memKV{}, linkStore{blobs: newFakeBlobs()}
-		if _, r := refundSale(api, testMerchant, kv, links, proofPayload(c.amount)); r != "network_error" {
+		if _, r := refundSale(api, testMerchant, kv, links, proofPayload(c.amount)); r != declineRefundUnknown {
 			t.Fatalf("%s: first attempt %q", c.name, r)
 		}
 		p := proofPayload(c.amount)
@@ -143,9 +143,12 @@ func TestRefundEventIsNeverUsedTwice(t *testing.T) {
 	a, b := proofPayload(500), proofPayload(500)
 	b.EventID = "evt-2"
 	refundSale(api, testMerchant, kv, links, a)
+	if _, r := refundSale(api, testMerchant, kv, links, a); r != "" {
+		t.Fatalf("the first refund has its event: got %q", r)
+	}
 	refundSale(api, testMerchant, kv, links, b)
-	if _, r := refundSale(api, testMerchant, kv, links, a); r != declineRefundUnknown {
-		t.Fatalf("two refunds open, one event: got %q, want unknown", r)
+	if _, r := refundSale(api, testMerchant, kv, links, b); r != declineRefundUnknown || api.posts != 2 {
+		t.Fatalf("the event is used already: got %q after %d posts", r, api.posts)
 	}
 }
 

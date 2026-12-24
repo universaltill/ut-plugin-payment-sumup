@@ -154,8 +154,8 @@ func TestLegsSendingFullResend(t *testing.T) {
 	api.dropReply["txn-B"] = 1 // applied at SumUp, reply lost
 	kv, links := legEnv()
 	p := lp(5000, "e1", leg("txn-A", 3000, 0, ra(3000)), leg("txn-B", 2000, 0, ra(2000)))
-	if _, dec := refundSale(api, testMerchant, kv, links, p); dec != declineRefundPartial {
-		t.Fatalf("dec=%q, want refund_partial", dec)
+	if _, dec := refundSale(api, testMerchant, kv, links, p); dec != declineRefundUnknown {
+		t.Fatalf("dec=%q, want unknown", dec)
 	}
 	id, dec := refundSale(api, testMerchant, kv, links, p) // resend gets 422 "nothing left": ours
 	if dec != "" || id != "txn-A" || api.refunded["txn-B"] != 2000 || api.refunded["txn-A"] != 3000 {
@@ -168,7 +168,7 @@ func TestLegsSendingPartialUnknown(t *testing.T) {
 	api.dropReply["txn-B"] = 1
 	kv, links := legEnv()
 	p := lp(3500, "e1", leg("txn-A", 3000, 0, ra(3000)), leg("txn-B", 2000, 0, ra(500)))
-	if _, dec := refundSale(api, testMerchant, kv, links, p); dec != declineRefundPartial {
+	if _, dec := refundSale(api, testMerchant, kv, links, p); dec != declineRefundUnknown {
 		t.Fatalf("dec=%q", dec)
 	}
 	n := len(api.calls)
@@ -315,7 +315,7 @@ func TestLegsRecordMismatchUnknown(t *testing.T) {
 			api := newLegFake(map[string]int64{"txn-A": 3000, "txn-B": 2000, "txn-C": 2000})
 			api.failNet["txn-B"] = true // A done, B left "sending"
 			kv, links := legEnv()
-			if _, dec := refundSale(api, testMerchant, kv, links, stored); dec != declineRefundPartial {
+			if _, dec := refundSale(api, testMerchant, kv, links, stored); dec != declineRefundUnknown {
 				t.Fatalf("setup dec=%q", dec)
 			}
 			before, n := kv[refundsKey], len(api.calls)

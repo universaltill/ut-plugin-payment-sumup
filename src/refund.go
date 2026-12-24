@@ -7,6 +7,7 @@ package main
 import (
 	"encoding/json"
 	"net/url"
+	"slices"
 	"strings"
 )
 
@@ -32,16 +33,20 @@ type refundReply struct {
 	done        bool
 	tooLarge    bool   // definite: this transaction cannot take that refund
 	nothingLeft bool   // definite: everything was given back already
-	reason      string // "" when done; "network_error" = unknown
+	reason      string // "" when done; declineRefundUnknown = no definite answer
 }
 
 // sendRefund asks SumUp to refund amount (integer minor units) on one
-// transaction.
+// transaction. Only a 2xx and a 4xx are answers. Everything else (no reply,
+// 5xx, 3xx, 408) may have been applied and is declineRefundUnknown: the till
+// takes any other code for "nothing sent" and lets the cashier start a new
+// refund. The host reports a failed connection and a lost reply with the same
+// code, so "nothing was sent" can not be proven here.
 func sendRefund(api sumupAPI, merchantCode, txnID string, amount int64) refundReply {
 	reqBody, _ := json.Marshal(map[string]any{"amount": amount})
 	body, status, ok := api.call("POST", refundPath(merchantCode, txnID), reqBody)
 	if !ok {
-		return refundReply{reason: "network_error"}
+		return refundReply{reason: declineRefundUnknown}
 	}
 	// The v1.0 endpoint answers 201 on success; treat any 2xx as success.
 	if status >= 200 && status < 300 {
@@ -52,8 +57,8 @@ func sendRefund(api sumupAPI, merchantCode, txnID string, amount int64) refundRe
 		Error   string `json:"error_code"`
 	}
 	_ = json.Unmarshal(body, &errResp)
-	if status >= 500 {
-		return refundReply{reason: "network_error"} // a 5xx may have been applied: unknown
+	if status < 400 || status >= 500 || status == 408 {
+		return refundReply{reason: declineRefundUnknown}
 	}
 	return refundReply{tooLarge: sumupTooLarge(status), nothingLeft: nothingLeft(status, body),
 		reason: firstNonEmpty(errResp.Error, errResp.Message, "refund_failed")}
@@ -99,13 +104,54 @@ type legRecord struct {
 	Ev     int64  `json:"ev,omitempty"`
 }
 
+// open: a refund was sent and its answer was never seen.
+func (r refundRecord) open() bool {
+	for _, l := range r.Legs {
+		if l.State == "sending" {
+			return true
+		}
+	}
+	return len(r.Legs) == 0 && r.State == "sending"
+}
+
+// openElsewhere: ANOTHER refund on ref is open. Nothing more may be sent on
+// that payment: the till may have taken the first one for declined (plugins
+// before v1.14.0 told it so) and be asking for the same money again.
+func openElsewhere(kv kvStore, eventID, ref string) bool {
+	for _, r := range loadRefundRecords(kv) {
+		if r.ID == eventID {
+			continue
+		}
+		if len(r.Legs) == 0 && r.Ref == ref && r.State == "sending" {
+			return true
+		}
+		for _, l := range r.Legs {
+			if l.Ref == ref && l.State == "sending" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// openHere: this refund itself is open.
+func openHere(kv kvStore, eventID string) bool {
+	for _, r := range loadRefundRecords(kv) {
+		if r.ID == eventID && eventID != "" {
+			return r.open()
+		}
+	}
+	return false
+}
+
 func loadRefundRecords(kv kvStore) []refundRecord {
 	var l []refundRecord
 	_ = json.Unmarshal([]byte(kv.get(refundsKey)), &l)
 	return l
 }
 
-// saveRefundRecord upserts rec (newest last, bounded); state "" removes it.
+// saveRefundRecord upserts rec (newest last, bounded: the oldest finished one
+// goes first, an open one only when all are open); state "" removes it.
 // It returns the storage error (also logged). Callers that write "sending"
 // before a money call must fail closed on it (ut-docs#6650); the ones that
 // write "done" or clear may ignore it: the call already happened or nothing
@@ -120,8 +166,9 @@ func saveRefundRecord(kv kvStore, rec refundRecord) error {
 	if rec.State != "" {
 		out = append(out, rec)
 	}
-	if len(out) > maxRefundRecords {
-		out = out[len(out)-maxRefundRecords:]
+	for len(out) > maxRefundRecords {
+		drop := max(0, slices.IndexFunc(out[:len(out)-1], func(r refundRecord) bool { return !r.open() }))
+		out = slices.Delete(out, drop, drop+1)
 	}
 	b, _ := json.Marshal(out)
 	err := kv.put(refundsKey, b)
@@ -163,11 +210,9 @@ func refundSale(api sumupAPI, merchantCode string, kv kvStore, links linkStore, 
 			if rec.State == "done" {
 				return rec.Ref, ""
 			}
-			if api == nil {
-				return "", "no_api_key"
-			}
-			if strings.TrimSpace(merchantCode) == "" {
-				return "", declineNoMerchantCode
+			if api == nil || strings.TrimSpace(merchantCode) == "" {
+				logf("sumup: an open refund cannot be looked up without the API key and the merchant code")
+				return "", declineRefundUnknown
 			}
 			t := legTotal(p, rec.Ref)
 			ev, done, reason := settleRefund(api, merchantCode, kv, p.EventID, rec.Ref, p.Amount, rec.At, t > 0 && p.Amount >= t)
@@ -182,6 +227,12 @@ func refundSale(api sumupAPI, merchantCode string, kv kvStore, links linkStore, 
 	refs := refundRefs(kv, links, p, "sale_txn:")
 	if len(refs) == 0 {
 		return "", declineUnknownOriginal
+	}
+	for _, id := range refs {
+		if openElsewhere(kv, p.EventID, id) {
+			logf("sumup: an earlier refund on %s has no answer yet; nothing more is sent", maskRef(id))
+			return "", declineRefundUnknown
+		}
 	}
 	last := "refund_failed"
 	for _, id := range refs {
@@ -212,7 +263,7 @@ func refundSale(api sumupAPI, merchantCode string, kv kvStore, links linkStore, 
 		}
 		last = reason
 		if !tooLarge {
-			if p.EventID != "" && reason != "network_error" {
+			if p.EventID != "" && reason != declineRefundUnknown {
 				saveRefundRecord(kv, refundRecord{ID: p.EventID}) // definite refusal: nothing sent
 			}
 			return "", reason

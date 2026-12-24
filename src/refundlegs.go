@@ -85,8 +85,9 @@ func sameLegs(rec []legRecord, plan []refundLeg) bool {
 // refundLegs refunds each planned leg exactly once per event id. The record
 // (refunds, one entry per event id) keeps each leg's state: "" not sent,
 // "sending" (call made, reply not seen) or "done". Returns the first leg's
-// reference on success. Any failure stops at that leg; if an earlier leg is
-// done the decline is refund_partial (money already moved, never rolled back).
+// reference on success. Any failure stops at that leg. A leg without a definite
+// answer is refund_outcome_unknown; after a definite refusal with an earlier
+// leg done it is refund_partial (money already moved, never rolled back).
 func refundLegs(api sumupAPI, merchantCode string, kv kvStore, p eventPayload) (txnID, decline string) {
 	legs, dec := planLegs(p)
 	if dec != "" {
@@ -100,6 +101,9 @@ func refundLegs(api sumupAPI, merchantCode string, kv kvStore, p eventPayload) (
 	}
 	if !real {
 		return legs[0].Ref, "" // nothing real was charged: nothing to send back
+	}
+	if (api == nil || strings.TrimSpace(merchantCode) == "") && openHere(kv, p.EventID) {
+		return "", declineRefundUnknown // it cannot be looked up now
 	}
 	if api == nil {
 		return "", "no_api_key"
@@ -153,6 +157,14 @@ func refundLegs(api sumupAPI, merchantCode string, kv kvStore, p eventPayload) (
 		return false
 	}
 
+	// Before the first call: a leg with another refund open stops all of them.
+	for i, l := range legs {
+		if rec.Legs[i].State == "" && openElsewhere(kv, p.EventID, l.Ref) {
+			logf("sumup: an earlier refund on %s has no answer yet; nothing more is sent", maskRef(l.Ref))
+			return "", declineRefundUnknown
+		}
+	}
+
 	for i, l := range legs {
 		st := rec.Legs[i].State
 		switch {
@@ -165,9 +177,6 @@ func refundLegs(api sumupAPI, merchantCode string, kv kvStore, p eventPayload) (
 			ev, done, reason := settleRefund(api, merchantCode, kv, p.EventID, l.Ref, l.Amount, rec.Legs[i].At, l.Full)
 			if !done {
 				logf("sumup: refund leg %s (%d) outcome unknown", maskRef(l.Ref), l.Amount)
-				if reason == "network_error" && doneBefore(len(legs)) {
-					return "", declineRefundPartial
-				}
 				return "", reason // the record stays: a later retry looks again
 			}
 			rec.Legs[i].State, rec.Legs[i].Ev = "done", ev
@@ -192,13 +201,13 @@ func refundLegs(api sumupAPI, merchantCode string, kv kvStore, p eventPayload) (
 			logf("sumup: REFUNDED %d on %s", l.Amount, maskRef(l.Ref))
 			continue
 		}
-		if reason != "network_error" {
+		if reason != declineRefundUnknown {
 			rec.Legs[i].State = "" // definite refusal: nothing sent
 		}
 		rec.State = "legs"
 		save()
 		logf("sumup: refund leg %s (%d) failed: %s", maskRef(l.Ref), l.Amount, scrubRefs(reason))
-		if doneBefore(len(legs)) {
+		if reason != declineRefundUnknown && doneBefore(len(legs)) {
 			return "", declineRefundPartial
 		}
 		return "", reason

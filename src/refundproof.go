@@ -9,7 +9,8 @@ package main
 // refund: exactly one REFUND event of exactly this amount, created around the
 // moment we sent it, that no other refund of this till can claim.
 //
-// Found = done, nothing is sent. Not found proves nothing (the sandbox check
+// Found = done, nothing is sent. Found but still REFUND_PENDING = unknown, and
+// nothing is sent. Not found proves nothing (the sandbox check
 // of 2026-11-17 showed that a refund can be missing from the lookup), so a
 // partial refund stays refund_outcome_unknown. A full refund may be sent again
 // (SumUp never gives back more than was paid), and a refusal of that resend is
@@ -82,6 +83,8 @@ func rivals(kv kvStore, eventID, ref string, amount, sentAt int64) (claimed map[
 		switch {
 		case ev != 0:
 			claimed[ev] = true
+		case at == 0 && (amt == 0 || amt == amount):
+			open = true // from before v1.14.0: no time kept, no amount for a whole refund
 		case amt == amount && near(at, sentAt):
 			open = true
 		}
@@ -103,14 +106,15 @@ func rivals(kv kvStore, eventID, ref string, amount, sentAt int64) (claimed map[
 }
 
 // provenRefund returns the id of the one SumUp event that is this refund.
-// sentAt 0 (a record from before v1.14.0) is never proven.
-func provenRefund(api sumupAPI, merchantCode string, kv kvStore, eventID, ref string, amount, sentAt int64) (int64, bool) {
+// pending: SumUp shows one that may be ours and is not final. sentAt 0 (a
+// record from before v1.14.0) is never proven.
+func provenRefund(api sumupAPI, merchantCode string, kv kvStore, eventID, ref string, amount, sentAt int64) (ev int64, ok, pending bool) {
 	if sentAt == 0 {
-		return 0, false
+		return 0, false, false
 	}
 	claimed, open := rivals(kv, eventID, ref, amount, sentAt)
 	if open {
-		return 0, false
+		return 0, false, false
 	}
 	var found []int64
 	for _, e := range refundEvents(api, merchantCode, ref) {
@@ -119,32 +123,32 @@ func provenRefund(api sumupAPI, merchantCode string, kv kvStore, eventID, ref st
 		if !ok || err != nil || minor != amount || !near(at.Unix(), sentAt) || claimed[e.ID] {
 			continue
 		}
+		if e.Status == "REFUND_PENDING" {
+			return 0, false, true
+		}
 		found = append(found, e.ID)
 	}
 	if len(found) != 1 {
-		return 0, false
+		return 0, false, false
 	}
-	return found[0], true
+	return found[0], true, false
 }
 
 // settleRefund answers a retry of a refund that is on record as "sending".
 // full: the refund is all that the payment took.
 func settleRefund(api sumupAPI, merchantCode string, kv kvStore, eventID, ref string, amount, sentAt int64, full bool) (ev int64, done bool, reason string) {
-	if ev, ok := provenRefund(api, merchantCode, kv, eventID, ref, amount, sentAt); ok {
+	ev, ok, pending := provenRefund(api, merchantCode, kv, eventID, ref, amount, sentAt)
+	if ok {
 		return ev, true, ""
 	}
-	if !full {
+	if !full || pending {
 		return 0, false, declineRefundUnknown
 	}
-	r := sendRefund(api, merchantCode, ref, amount)
-	switch {
-	case r.done || r.nothingLeft:
+	if r := sendRefund(api, merchantCode, ref, amount); r.done || r.nothingLeft {
 		return 0, true, ""
-	case r.reason == "network_error":
-		return 0, false, r.reason
 	}
-	// Refused, but not because the money is already back: this says nothing
-	// about the first request.
+	// Lost again, or refused but not because the money is already back: that
+	// says nothing about the first request.
 	return 0, false, declineRefundUnknown
 }
 

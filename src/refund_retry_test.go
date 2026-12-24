@@ -71,8 +71,8 @@ func TestRefundLostReplyPartialRetryNeverRefundsTwice(t *testing.T) {
 	kv, links := memKV{}, linkStore{blobs: newFakeBlobs()}
 	_, r1 := refundSale(api, testMerchant, kv, links, p)
 	_, r2 := refundSale(api, testMerchant, kv, links, p)
-	if r1 != "network_error" {
-		t.Fatalf("first attempt = %q, want network_error", r1)
+	if r1 != declineRefundUnknown {
+		t.Fatalf("first attempt = %q, want %s", r1, declineRefundUnknown)
 	}
 	if r2 == "" {
 		t.Errorf("retry of an unconfirmed partial refund must not be approved blindly")
@@ -105,8 +105,8 @@ func TestRefundLostReplyFullRetryIsRecorded(t *testing.T) {
 	kv, links := memKV{}, linkStore{blobs: newFakeBlobs()}
 	_, r1 := refundSale(api, testMerchant, kv, links, p)
 	id, r2 := refundSale(api, testMerchant, kv, links, p)
-	if r1 != "network_error" || r2 != "" || id != "txn-1" {
-		t.Fatalf("attempt1=%q attempt2=(%q,%q), want network_error then approve on txn-1", r1, id, r2)
+	if r1 != declineRefundUnknown || r2 != "" || id != "txn-1" {
+		t.Fatalf("attempt1=%q attempt2=(%q,%q), want unknown then approve on txn-1", r1, id, r2)
 	}
 	if api.refunded["txn-1"] != 1250 {
 		t.Errorf("refunded %d, want 1250", api.refunded["txn-1"])
