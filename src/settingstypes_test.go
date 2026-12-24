@@ -8,7 +8,7 @@ import (
 )
 
 // The documented answers of the reader settings calls (developer.sumup.com/
-// api/readers/update-settings and get-settings, read 2026-12-24). The type is
+// api/reader-settings/update and /get, read 2026-12-24). The type is
 // a short upper-case word or the last part of a problem URL.
 func TestSettingsRefusalsHaveTheirOwnText(t *testing.T) {
 	var en map[string]string
