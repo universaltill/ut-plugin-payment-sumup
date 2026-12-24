@@ -245,9 +245,12 @@ func settleRefund(api sumupAPI, merchantCode string, st refundStore, eventID, re
 		return 0, false
 	}
 	r := sendRefund(api, merchantCode, ref, amount)
-	if r.done || r.nothingLeft {
-		st.closeBeside(ref, eventID, amount, r.done)
+	if r.done {
+		st.voidBeside(ref, eventID)
 		return 0, true
+	}
+	if r.nothingLeft && st.alone(eventID, ref) {
+		return 0, true // with another refund of ours, it could be that one
 	}
 	// Lost again, or refused but not because the money is already back: that
 	// says nothing about the first request.

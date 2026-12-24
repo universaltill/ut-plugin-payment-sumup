@@ -173,8 +173,8 @@ func refundLegs(api sumupAPI, merchantCode string, st refundStore, p eventPayloa
 			continue
 		}
 		blocked := false
-		if beside[i], blocked = st.settleOthers(api, merchantCode, p.EventID, l.Ref, l.Amount, l.Full); blocked {
-			logf("sumup: an earlier refund on %s has no answer yet; nothing more is sent", maskRef(l.Ref))
+		if beside[i], blocked = st.settleOthers(api, merchantCode, p.EventID, l.Ref, l.Amount, l.Full, p.ClosedRefunds); blocked {
+			logf("sumup: an earlier refund on %s is not settled on the till; nothing more is sent", maskRef(l.Ref))
 			return "", declineRefundNotSent
 		}
 	}
@@ -182,13 +182,6 @@ func refundLegs(api sumupAPI, merchantCode string, st refundStore, p eventPayloa
 	// 3. Send what is left.
 	for i, l := range legs {
 		if rec.Legs[i].State != "" {
-			continue
-		}
-		took, err := st.adopt(p.EventID, l.Ref, l.Amount, func(ev int64) error { return set(i, refundDone, ev) })
-		if err != nil {
-			return "", declineRefundNotSent
-		}
-		if took {
 			continue
 		}
 		done, _, reason := st.sendOnce(api, merchantCode, p.EventID, l.Ref, l.Amount, beside[i], func(state string) error { return set(i, state, 0) })

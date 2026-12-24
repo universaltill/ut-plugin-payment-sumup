@@ -138,23 +138,30 @@ type origPayment struct {
 }
 
 type eventPayload struct {
-	Amount             int64         `json:"amount"`
-	SaleID             string        `json:"sale_id"`
-	OriginalSaleID     string        `json:"original_sale_id"`
-	Currency           string        `json:"currency"`
-	Reversal           bool          `json:"reversal"`
-	AuthorizeRequestID string        `json:"authorize_request_id"`
-	TransactionRef     string        `json:"transaction_ref"`
-	ReaderID           string        `json:"reader_id"`   // ut-docs#6566: per-call reader (authorize)
-	ReaderKind         string        `json:"reader_kind"` // display only
-	Tip                int64         `json:"tip"`         // the till's own tip, already part of amount
-	WaitSeconds        float64       `json:"authorize_wait_seconds"`
-	Kind               string        `json:"kind"`    // payment.sumup.status: authorize, capture or release
-	Op                 string        `json:"op"`      // payment.sumup.readers: "state"
-	Readers            []string      `json:"readers"` // payment.sumup.readers: refs to check
-	OriginalPayments   []origPayment `json:"original_payments"`
-	EventID            string        `json:"-"` // set from the event envelope
-	Now                int64         `json:"-"` // unix seconds at the plugin's start (refunds)
+	Amount             int64          `json:"amount"`
+	SaleID             string         `json:"sale_id"`
+	OriginalSaleID     string         `json:"original_sale_id"`
+	Currency           string         `json:"currency"`
+	Reversal           bool           `json:"reversal"`
+	AuthorizeRequestID string         `json:"authorize_request_id"`
+	TransactionRef     string         `json:"transaction_ref"`
+	ReaderID           string         `json:"reader_id"`   // ut-docs#6566: per-call reader (authorize)
+	ReaderKind         string         `json:"reader_kind"` // display only
+	Tip                int64          `json:"tip"`         // the till's own tip, already part of amount
+	WaitSeconds        float64        `json:"authorize_wait_seconds"`
+	Kind               string         `json:"kind"`    // payment.sumup.status: authorize, capture or release
+	Op                 string         `json:"op"`      // payment.sumup.readers: "state"
+	Readers            []string       `json:"readers"` // payment.sumup.readers: refs to check
+	OriginalPayments   []origPayment  `json:"original_payments"`
+	ClosedRefunds      []closedRefund `json:"closed_refunds"` // .refund: what a manager decided about earlier refunds
+	EventID            string         `json:"-"`              // set from the event envelope
+	Now                int64          `json:"-"`              // unix seconds at the plugin's start (refunds)
+}
+
+// closedRefund: decision is "refunded" or "not_refunded" (ut-docs#8587).
+type closedRefund struct {
+	RefundID string `json:"refund_id"` // the event id of that refund
+	Decision string `json:"decision"`
 }
 
 type event struct {

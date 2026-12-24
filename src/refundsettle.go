@@ -5,6 +5,13 @@ package main
 // one is settled from SumUp. While it stays in doubt nothing is sent and the new
 // refund is answered refund_not_sent, so the sale stays usable; the open refund's
 // own id is still unknown (safeRefundCode).
+//
+// "Approved" without sending is only for a refund that is tied to this same
+// event id (ut-docs reference/payment-provider-contract.md). An older refund
+// that SumUp shows as done is settled for its own id only: by its own retry, or
+// by the manager's decision (closed_refunds).
+
+import "slices"
 
 // settleOthers settles the other open refunds on ref. blocked: one stays in
 // doubt. whole: this refund gives back all that the payment took (txView.takes). It may be
@@ -14,7 +21,7 @@ package main
 // does not say how a pending refund counts, so one that is not final or not clear blocks.
 //
 // Time never ends an open part refund: SumUp may not show it (refundproof.go).
-func (st refundStore) settleOthers(api sumupAPI, merchantCode, id, ref string, amount int64, whole bool) (beside map[string]bool, blocked bool) {
+func (st refundStore) settleOthers(api sumupAPI, merchantCode, id, ref string, amount int64, whole bool, closed []closedRefund) (beside map[string]bool, blocked bool) {
 	parts, err := st.on(ref, id)
 	if err != nil {
 		return nil, true
@@ -23,8 +30,18 @@ func (st refundStore) settleOthers(api sumupAPI, merchantCode, id, ref string, a
 	read := false
 	for _, p := range parts {
 		l := p.get()
-		if l.State != refundSending {
+		if l.State != refundSending && l.State != refundFound {
 			continue
+		}
+		decision := decisionOn(closed, p.rec.ID)
+		if decision == "refunded" { // the till has booked it
+			if st.update(p, func(l *legRecord) { l.State = refundDone }) != nil {
+				return nil, true
+			}
+			continue
+		}
+		if l.State == refundFound {
+			continue // sameAmountFound looks at these
 		}
 		if api == nil || merchantCode == "" {
 			return nil, true
@@ -42,6 +59,8 @@ func (st refundStore) settleOthers(api sumupAPI, merchantCode, id, ref string, a
 			err = st.update(p, func(l *legRecord) { l.State, l.Ev, l.Amount = refundFound, ev, amount })
 		case pending:
 			blocked = true
+		case decision == "not_refunded": // and SumUp shows nothing else; void: a late repeat of it is not sent
+			err = st.update(p, func(l *legRecord) { l.State = refundVoid })
 		case whole:
 			if beside == nil {
 				beside = map[string]bool{}
@@ -54,7 +73,42 @@ func (st refundStore) settleOthers(api sumupAPI, merchantCode, id, ref string, a
 			return nil, true
 		}
 	}
-	return beside, blocked
+	return beside, blocked || st.sameAmountFound(id, ref, amount)
+}
+
+func decisionOn(closed []closedRefund, id string) string {
+	for _, c := range closed {
+		if c.RefundID == id {
+			return c.Decision
+		}
+	}
+	return ""
+}
+
+// sameAmountFound: SumUp made an older refund of this amount and the till was
+// never told. This one may be meant as that one, so it is not sent; the older
+// one has to be settled first. An event that another refund has claimed is told.
+func (st refundStore) sameAmountFound(id, ref string, amount int64) bool {
+	parts, err := st.on(ref, id)
+	if err != nil {
+		return true
+	}
+	told := map[int64]bool{}
+	for _, p := range parts {
+		if l := p.get(); l.State == refundDone {
+			told[l.Ev] = true
+		}
+	}
+	return slices.ContainsFunc(parts, func(p part) bool {
+		l := p.get()
+		return l.State == refundFound && l.Amount == amount && !told[l.Ev]
+	})
+}
+
+// alone: this till has no other refund on ref that went through or may have.
+func (st refundStore) alone(id, ref string) bool {
+	parts, err := st.on(ref, id)
+	return err == nil && !slices.ContainsFunc(parts, func(p part) bool { return p.get().State != refundVoid })
 }
 
 // openBeside: another refund on ref is open that settleOthers did not allow,
@@ -107,54 +161,15 @@ func (st refundStore) provenOther(tx txView, p part, ref string) (ev, amount int
 	return ev, amount, n == 1, false
 }
 
-// adopt: SumUp made a refund of exactly this amount on ref that the till never
-// recorded (refundFound). This refund is that one: nothing is sent, and the
-// till's refunds add up to SumUp's again. record saves it as this refund's.
-func (st refundStore) adopt(id, ref string, amount int64, record func(ev int64) error) (bool, error) {
-	parts, err := st.on(ref, id)
-	if err != nil {
-		return false, err
-	}
-	used := map[int64]bool{}
+// voidBeside ends the open refunds that a refund of the whole payment passed:
+// SumUp took the whole refund, so none of them went through.
+func (st refundStore) voidBeside(ref, id string) {
+	parts, _ := st.on(ref, id)
 	for _, p := range parts {
-		if l := p.get(); l.State == refundDone {
-			used[l.Ev] = true
-		}
-	}
-	for _, p := range parts {
-		l := p.get()
-		if l.State != refundFound || l.Amount != amount || used[l.Ev] {
-			continue
-		}
-		if err := record(l.Ev); err != nil {
-			return false, err
-		}
-		logf("sumup: refund of %d on %s was already made by SumUp; recorded, nothing sent", amount, maskRef(ref))
-		return true, st.update(p, func(l *legRecord) { l.State = refundTaken })
-	}
-	return false, nil
-}
-
-// closeBeside ends the open refunds that a refund of the whole payment passed.
-// sent: SumUp took the whole refund, so none of them went through. Otherwise
-// nothing was left: the open one of the same amount was it.
-func (st refundStore) closeBeside(ref, id string, amount int64, sent bool) bool {
-	parts, err := st.on(ref, id)
-	if err != nil {
-		return false
-	}
-	for _, p := range parts {
-		l := p.get()
-		if l.State != refundSending {
-			continue
-		}
-		if sent {
+		if p.get().State == refundSending {
 			st.update(p, func(l *legRecord) { l.State = refundVoid })
-		} else if l.Amount == amount || l.Amount == 0 {
-			return st.update(p, func(l *legRecord) { l.State = refundTaken }) == nil
 		}
 	}
-	return sent
 }
 
 // sendOnce sends one refund of this till: SumUp answers, the record is stored
@@ -177,14 +192,11 @@ func (st refundStore) sendOnce(api sumupAPI, merchantCode, id, ref string, amoun
 	case r.done:
 		mark(refundDone)
 		if len(beside) > 0 {
-			st.closeBeside(ref, id, amount, true)
+			st.voidBeside(ref, id)
 		}
 		return true, false, ""
 	case r.reason == declineRefundUnknown:
 		return false, false, r.reason
-	case r.nothingLeft && len(beside) > 0 && st.closeBeside(ref, id, amount, false):
-		mark(refundDone)
-		return true, false, ""
 	}
 	mark("") // a definite refusal of this refund; an open one keeps its own record
 	return false, r.tooLarge, r.reason

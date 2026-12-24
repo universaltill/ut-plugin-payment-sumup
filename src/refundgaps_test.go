@@ -120,8 +120,8 @@ func (r refusing) call(m, p string, b []byte) ([]byte, int, bool) {
 	return r.shopSumUp.call(m, p, b)
 }
 
-// A refused refund of the whole payment beside an open refund is "refunded"
-// only when nothing is left AND the open one was the whole payment too.
+// A refused refund of the whole payment is never "refunded" because of an older
+// open one, and the open one stays open for its own retry.
 func TestRefusedWholeRefundBesideAnOpenOne(t *testing.T) {
 	nothing := fmt.Sprintf(`{"errors":[{"reason":"amount_too_high","max_refundable_amount":%d}]}`, 0)
 	for name, c := range map[string]struct {
@@ -131,8 +131,8 @@ func TestRefusedWholeRefundBesideAnOpenOne(t *testing.T) {
 		want   string
 		state  string // of the open refund afterwards
 	}{
-		"nothing left, open whole":            {refundRecord{Amount: 1250, At: sentUnix}, 422, nothing, "", refundTaken},
-		"nothing left, open one of v1.13.0":   {refundRecord{}, 422, nothing, "", refundTaken},
+		"nothing left, open whole":            {refundRecord{Amount: 1250, At: sentUnix}, 422, nothing, declineRefundDenied, refundSending},
+		"nothing left, open one of v1.13.0":   {refundRecord{}, 422, nothing, declineRefundDenied, refundSending},
 		"nothing left, open part":             {refundRecord{Amount: 500, At: sentUnix}, 422, nothing, declineRefundDenied, refundSending},
 		"refused for another reason, whole":   {refundRecord{Amount: 1250, At: sentUnix}, 409, `{}`, declineRefundDenied, refundSending},
 		"some is left, open whole":            {refundRecord{Amount: 1250, At: sentUnix}, 422, `{"errors":[{"reason":"amount_too_high","max_refundable_amount":100}]}`, declineRefundDenied, refundSending},

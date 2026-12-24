@@ -142,7 +142,7 @@ func refundAny(api sumupAPI, merchantCode string, kv kvStore, links linkStore, p
 	case !found:
 	case rec.State == refundDone:
 		return rec.Ref, ""
-	case rec.State == refundFound:
+	case rec.State == refundFound && rec.Amount == p.Amount: // SumUp shows it; a v1.13.0 record got its amount from there
 		rec.State = refundDone
 		st.save(rec)
 		return rec.Ref, ""
@@ -165,12 +165,12 @@ func refundAny(api sumupAPI, merchantCode string, kv kvStore, links linkStore, p
 	if len(refs) == 0 {
 		return "", declineUnknownOriginal
 	}
-	mark := func(id string, ev int64) func(state string) error {
+	mark := func(id string) func(state string) error {
 		return func(state string) error {
 			if p.EventID == "" {
 				return nil // an older till sends no id: nothing to repeat
 			}
-			return st.save(refundRecord{ID: p.EventID, Ref: id, State: state, Amount: p.Amount, At: p.Now, Ev: ev})
+			return st.save(refundRecord{ID: p.EventID, Ref: id, State: state, Amount: p.Amount, At: p.Now})
 		}
 	}
 	// Every payment of the sale is looked at before anything is sent. "Whole" only
@@ -181,21 +181,12 @@ func refundAny(api sumupAPI, merchantCode string, kv kvStore, links linkStore, p
 			continue
 		}
 		t := legTotal(p, id)
-		b, blocked := st.settleOthers(api, merchantCode, p.EventID, id, p.Amount, len(refs) == 1 && t > 0 && p.Amount >= t)
+		b, blocked := st.settleOthers(api, merchantCode, p.EventID, id, p.Amount, len(refs) == 1 && t > 0 && p.Amount >= t, p.ClosedRefunds)
 		if blocked {
-			logf("sumup: an earlier refund on %s has no answer yet; nothing more is sent", maskRef(id))
+			logf("sumup: an earlier refund on %s is not settled on the till; nothing more is sent", maskRef(id))
 			return "", declineRefundNotSent
 		}
 		beside[id] = b
-	}
-	for _, id := range refs {
-		took, err := st.adopt(p.EventID, id, p.Amount, func(ev int64) error { return mark(id, ev)(refundDone) })
-		if err != nil {
-			return "", declineRefundNotSent
-		}
-		if took {
-			return id, ""
-		}
 	}
 	last := declineRefundNotSent
 	for _, id := range refs {
@@ -208,7 +199,7 @@ func refundAny(api sumupAPI, merchantCode string, kv kvStore, links linkStore, p
 		if merchantCode == "" {
 			return "", declineNoMerchantCode
 		}
-		done, tooLarge, reason := st.sendOnce(api, merchantCode, p.EventID, id, p.Amount, beside[id], mark(id, 0))
+		done, tooLarge, reason := st.sendOnce(api, merchantCode, p.EventID, id, p.Amount, beside[id], mark(id))
 		if done {
 			logf("sumup: REFUNDED %d on %s", p.Amount, maskRef(id))
 			return id, ""

@@ -23,8 +23,8 @@ const (
 	refundDone    = "done"
 	// Another refund of the same payment settled this one:
 	refundFound = "found" // SumUp shows that it went through; the till was never told
-	refundTaken = "taken" // ... and its money is now recorded under another refund id
-	refundVoid  = "void"  // it never went through: SumUp took a refund of the whole payment after it
+	refundTaken = "taken" // only v1.14.0 wrote this: its money was recorded under another refund id
+	refundVoid  = "void"  // it never went through: SumUp took the whole payment back after it, or the manager says so
 )
 
 const refundsKey = "refunds" // the old list
