@@ -193,7 +193,7 @@ func refundLegs(api sumupAPI, merchantCode string, st refundStore, p eventPayloa
 				return !rec.started()
 			}
 			return sameLegStates(stored.Legs, rec.Legs)
-		})
+		}, p.Now)
 		if done {
 			logf("sumup: REFUNDED %d on %s", l.Amount, maskRef(l.Ref))
 			continue

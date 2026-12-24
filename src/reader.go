@@ -138,7 +138,7 @@ func isFailed(t *transactionPollEntry) bool {
 // README "Tips".
 func (c *readerCharger) run() readerOutcome {
 	if t := recheckUnproven(c.kv, c.requestID, c.canCall, c.lookup); t != nil {
-		c.stopLater()
+		c.stopLater(t)
 		return paidReader(t)
 	}
 	return finishSale(c.kv, c.requestID, c.try())
@@ -146,8 +146,10 @@ func (c *readerCharger) run() readerOutcome {
 
 // stopLater: an earlier try turned up paid. A later try of the same payment
 // that may still wait on the reader is stopped, so it cannot take a second
-// card. If SumUp already shows it paid too, both are logged for the shop.
-func (c *readerCharger) stopLater() {
+// card. One that is over is left alone: the reader may serve another sale by
+// now (settleCaps does the same). If SumUp shows the later one paid too, both
+// payments are logged for the shop.
+func (c *readerCharger) stopLater(paid *transactionPollEntry) {
 	rec, found := findAttempt(c.kv, c.requestID)
 	if !found || rec.Ref == "" {
 		return
@@ -156,13 +158,22 @@ func (c *readerCharger) stopLater() {
 	if rec.Reader != "" {
 		on.readerID = rec.Reader
 	}
+	later, ok := (*transactionPollEntry)(nil), false
 	if on.canCall() {
+		later, ok = on.lookup(rec.Ref)
+	}
+	over := ok && later != nil && (later.Status == "SUCCESSFUL" || isFailed(later)) || rec.Ended != 0
+	if !over && rec.Checkout != "" {
+		switch on.checkoutStatus(&rec) {
+		case "FAILED", "CANCELLED", checkoutGone:
+			over = true
+		}
+	}
+	if !over && on.canCall() {
 		on.api.call("POST", on.readerPath("terminate"), nil)
 	}
-	if on.canCall() {
-		if t, ok := on.lookup(rec.Ref); ok && t != nil && t.Status == "SUCCESSFUL" {
-			logf("sumup: WARNING two payments for one sale: %s and %s; refund one in SumUp", maskRef(rec.Unproven[0]), maskRef(t.ID))
-		}
+	if later != nil && later.Status == "SUCCESSFUL" {
+		logf("sumup: WARNING two payments for one sale: %s and %s; refund one in SumUp", maskRef(paid.ID), maskRef(later.ID))
 	}
 	putAttempt(c.kv, attemptEntry{ID: c.requestID, Unproven: rec.Unproven})
 }

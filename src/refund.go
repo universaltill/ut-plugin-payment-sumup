@@ -202,7 +202,7 @@ func refundAny(api sumupAPI, merchantCode string, kv kvStore, links linkStore, p
 		done, tooLarge, reason := st.sendOnce(api, merchantCode, p.EventID, id, p.Amount, beside[id], mark(id), func() bool {
 			rec, found, err := st.byID(p.EventID)
 			return err == nil && (p.EventID == "" || !found || !rec.started())
-		})
+		}, p.Now)
 		if done {
 			logf("sumup: REFUNDED %d on %s", p.Amount, maskRef(id))
 			return id, ""
