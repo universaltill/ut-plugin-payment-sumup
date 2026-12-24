@@ -27,6 +27,8 @@ type chargeBase struct {
 	requestID    string
 	amount       int64
 	start        time.Time
+	wait         time.Duration // authorize_wait_seconds; 0 = not sent
+	tip          int64         // the till's own tip, part of amount
 }
 
 // planCharge picks the checkout for an authorize call: exactly one of solo
@@ -40,7 +42,7 @@ func planCharge(get func(string) string, payloadKind string, b chargeBase) (solo
 		return nil, &goCharge{
 			api: b.api, clk: b.clk, kv: b.kv, affiliateKey: b.affiliateKey, appID: b.appID,
 			merchantCode: b.merchantCode, currency: b.currency, readerID: b.readerID,
-			requestID: b.requestID, amount: b.amount, start: b.start,
+			requestID: b.requestID, amount: b.amount, start: b.start, wait: b.wait, tip: b.tip,
 		}, false
 	}
 	return &readerCharger{
@@ -48,6 +50,7 @@ func planCharge(get func(string) string, payloadKind string, b chargeBase) (solo
 		merchantCode: b.merchantCode, currency: b.currency, readerID: b.readerID,
 		requestID: b.requestID, amount: b.amount, start: b.start,
 		tipRates: caps.tipRates, tipTimeout: caps.tipTimeout,
+		caps: capsEnabled(get), wait: b.wait,
 	}, nil, caps.tipInvalid
 }
 
@@ -78,6 +81,11 @@ func readersHookAnswer(get func(string) string, mk apiMaker, p eventPayload) []b
 		return b
 	}
 	return readersAnswer(mk(key, merchant), merchant, p)
+}
+
+// cancelHookFromSettings runs payment.sumup.cancel; false = not taken.
+func cancelHookFromSettings(get func(string) string, kv kvStore, p eventPayload) bool {
+	return cancelHook(capsEnabled(get), chooseReaderKind(p.ReaderKind, get("sumup_reader_kind")), kv, p)
 }
 
 // receiptHookFromSettings is payment.sumup.receipt's stdout JSON; dark, it

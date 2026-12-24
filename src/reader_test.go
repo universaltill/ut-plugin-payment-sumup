@@ -53,6 +53,11 @@ type fakeSumUp struct {
 	checkoutBodies [][]byte      // every checkout request body received
 	startStatus    int           // non-zero: the checkout is taken but answered with this status (e.g. 500)
 	onCheckout     func()        // called when a checkout request arrives, before the reply
+	getCheckouts   int           // reads of GET .../checkout/{id}
+	getCheckoutBad bool          // that read answers 404
+	declineAt      time.Duration // the card is refused at this time: FAILED transaction
+	expireAt       time.Duration // SumUp ends the checkout by itself, no transaction
+	onCall         func(method, path string)
 }
 
 type fakeCheckout struct {
@@ -61,6 +66,8 @@ type fakeCheckout struct {
 	tapped    time.Time
 	status    string // "" (no transaction), PENDING, SUCCESSFUL, FAILED
 	foreignID string // affiliate.foreign_transaction_id of the request
+	ended     string // GET checkout status once it ended without a transaction
+	reader    string // reader path segment it was started on
 }
 
 func newFakeSumUp(clk *fakeClock) *fakeSumUp {
@@ -69,6 +76,12 @@ func newFakeSumUp(clk *fakeClock) *fakeSumUp {
 
 func (f *fakeSumUp) advance() {
 	for _, c := range f.checkouts {
+		if c.waiting && f.declineAt > 0 && !f.clk.t.Before(f.start.Add(f.declineAt)) {
+			c.status, c.tapped, c.waiting = "FAILED", f.start.Add(f.declineAt), false
+		}
+		if c.waiting && f.expireAt > 0 && !f.clk.t.Before(f.start.Add(f.expireAt)) {
+			c.ended, c.waiting = "failed", false
+		}
 		if c.waiting && c.status == "" && f.tapAt > 0 && !f.clk.t.Before(f.start.Add(f.tapAt)) {
 			c.status, c.tapped, c.waiting = "PENDING", f.start.Add(f.tapAt), false
 		}
@@ -92,7 +105,27 @@ func (f *fakeSumUp) charged() int {
 func (f *fakeSumUp) call(method, path string, body []byte) ([]byte, int, bool) {
 	f.clk.sleep(f.latency)
 	f.advance()
+	if f.onCall != nil {
+		f.onCall(method, path)
+	}
 	switch {
+	case method == "GET" && strings.Contains(path, "/checkout/"):
+		// developer.sumup.com/api/readers/get-checkout (read 2026-12-24).
+		f.getCheckouts++
+		for _, c := range f.checkouts {
+			if !f.getCheckoutBad && strings.HasSuffix(path, "/readers/"+c.reader+"/checkout/co-"+c.clientTxn) {
+				st := "pending"
+				switch {
+				case c.ended != "":
+					st = c.ended
+				case c.status == "SUCCESSFUL" || c.status == "FAILED":
+					st = strings.ToLower(c.status)
+				}
+				b, _ := json.Marshal(map[string]any{"data": map[string]string{"status": st, "client_transaction_id": c.clientTxn, "payment_failure_reason": "free text"}})
+				return b, 200, true
+			}
+		}
+		return []byte(`{"type":"https://developer.sumup.com/problem/not-found"}`), 404, true
 	case method == "POST" && strings.HasSuffix(path, "/checkout"):
 		if f.startRejected {
 			if f.rejectBody != "" {
@@ -110,7 +143,8 @@ func (f *fakeSumUp) call(method, path string, body []byte) ([]byte, int, bool) {
 			} `json:"affiliate"`
 		}
 		_ = json.Unmarshal(body, &req)
-		c := &fakeCheckout{clientTxn: "ctx-" + string(rune('a'+len(f.checkouts))), waiting: true, foreignID: req.Affiliate.Foreign}
+		c := &fakeCheckout{clientTxn: "ctx-" + string(rune('a'+len(f.checkouts))), waiting: true, foreignID: req.Affiliate.Foreign,
+			reader: strings.TrimSuffix(path[strings.LastIndex(path, "/readers/")+9:], "/checkout")}
 		f.checkouts = append(f.checkouts, c)
 		if f.startNetFail {
 			return nil, 0, false
@@ -118,13 +152,13 @@ func (f *fakeSumUp) call(method, path string, body []byte) ([]byte, int, bool) {
 		if f.startStatus != 0 {
 			return []byte(`{"message":"server error"}`), f.startStatus, true
 		}
-		b, _ := json.Marshal(map[string]any{"data": map[string]string{"client_transaction_id": c.clientTxn}})
+		b, _ := json.Marshal(map[string]any{"data": map[string]string{"client_transaction_id": c.clientTxn, "checkout_id": "co-" + c.clientTxn}})
 		return b, 201, true
 	case method == "POST" && strings.HasSuffix(path, "/terminate"):
 		f.terminates++
 		for _, c := range f.checkouts {
 			if c.waiting {
-				c.waiting = false
+				c.waiting, c.ended = false, "cancelled"
 				if f.terminateFails {
 					c.status, c.tapped = "FAILED", f.clk.t
 				}

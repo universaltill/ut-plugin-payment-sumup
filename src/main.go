@@ -259,39 +259,31 @@ const (
 )
 
 func approve(amount int64, currency, authCode string) {
-	approveWithTip(amount, currency, authCode, 0)
+	approveOutcome(amount, currency, readerOutcome{authCode: authCode}, false)
 }
 
-// approveWithTip is approve, but also reports a tip the reader captured
-// from the customer (integer minor units, same convention as universal-till's
-// own `tip` tender field). universal-till's completeTender reads this back
-// off the authorize response and applies it to the payment — the customer
-// only picks a tip on the reader itself, after the till already sent the
-// charge amount, so there is no other way for the till to learn it.
-// tipAmount is omitted from the JSON entirely when zero, so every other
-// approve() caller (demo mode, refunds — neither has a real tip to report)
-// is byte-for-byte unaffected.
-func approveWithTip(amount int64, currency, authCode string, tipAmount int64) {
-	fields := map[string]any{
-		"provider": "sumup", "amount": amount, "currency": currency,
-		"outcome": "approved", "auth_code": authCode,
-	}
-	if tipAmount > 0 {
-		fields["tip_amount"] = tipAmount
-	}
+// approveOutcome answers an approval, with the tip the customer picked on the
+// reader (integer minor units; the till adds it to the payment: it cannot know
+// it otherwise) and, with the capabilities preview on, the card lines for the
+// receipt (receipttext.go). Both are left out when there is none, so every
+// other caller's answer is unchanged.
+func approveOutcome(amount int64, currency string, out readerOutcome, withReceipt bool) {
+	fields := approveFields(amount, currency, out, withReceipt)
 	if persistResult {
 		// transaction_ref: core stores it with the sale and hands it back on a
-		// refund (ut-docs#6438); auth_code keeps its meaning.
-		fields["transaction_ref"] = authCode
-		saveAuthorizeResult(pluginKV, fields, &recentEntry{
-			ID: curEventID, Ref: authCode, Amount: amount, Tip: tipAmount, At: time.Now().Unix(),
+		// refund (ut-docs#6438); auth_code keeps its meaning. The card lines are
+		// not kept in the plugin's storage.
+		stored := approveFields(amount, currency, out, false)
+		fields["transaction_ref"], stored["transaction_ref"] = out.authCode, out.authCode
+		saveAuthorizeResult(pluginKV, stored, &recentEntry{
+			ID: curEventID, Ref: out.authCode, Amount: amount, Tip: out.tip, At: time.Now().Unix(),
 		})
 	}
 	result, _ := json.Marshal(fields)
-	if tipAmount > 0 {
-		logf("sumup: APPROVED %d %s (%s), tip %d", amount, currency, maskRef(authCode), tipAmount)
+	if out.tip > 0 {
+		logf("sumup: APPROVED %d %s (%s), tip %d", amount, currency, maskRef(out.authCode), out.tip)
 	} else {
-		logf("sumup: APPROVED %d %s (%s)", amount, currency, maskRef(authCode))
+		logf("sumup: APPROVED %d %s (%s)", amount, currency, maskRef(out.authCode))
 	}
 	_, _ = os.Stdout.Write(append(result, '\n'))
 	os.Exit(approvedExit)
@@ -352,6 +344,15 @@ func main() {
 		os.Exit(0)
 	}
 	persistResult = !strings.HasSuffix(ev.Type, ".refund")
+
+	// The cashier's Cancel (readerwait.go): the running authorize call acts on
+	// it. Not taken = non-zero exit, and the till says so.
+	if strings.HasSuffix(ev.Type, ".cancel") {
+		if !cancelHookFromSettings(setting, pluginKV, ev.Payload) {
+			os.Exit(declinedExit)
+		}
+		os.Exit(approvedExit)
+	}
 
 	// Receipt card block (receipt.go): read-only, never part of an authorize;
 	// answers not_enabled with no SumUp call while the preview is off.
@@ -437,11 +438,11 @@ func main() {
 	solo, goc, tipInvalid := planCharge(setting, ev.Payload.ReaderKind, chargeBase{
 		api: hostSumUp{apiKey: apiKey, merchantCode: merchantCode}, clk: realClock{}, kv: pluginKV,
 		affiliateKey: affKey, appID: appID, merchantCode: merchantCode, currency: currency,
-		readerID: readerID, requestID: ev.ID, amount: amount, start: start,
+		readerID: readerID, requestID: ev.ID, amount: amount, start: start, wait: ev.Payload.wait(), tip: ev.Payload.Tip,
 	})
 	if goc != nil {
 		if out := goc.run(); out.approved {
-			approveWithTip(amount, currency, out.authCode, out.tip)
+			approveOutcome(amount, currency, out, capsEnabled(setting))
 		} else {
 			decline(amount, currency, out.reason)
 		}
@@ -452,7 +453,7 @@ func main() {
 	}
 	c := solo
 	if out := c.run(); out.approved {
-		approveWithTip(amount, currency, out.authCode, out.tip)
+		approveOutcome(amount, currency, out, capsEnabled(setting))
 	} else {
 		decline(amount, currency, out.reason)
 	}

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 )
 
 // kvStore is plugin storage. put reports the host's refusal (for example -4
@@ -115,8 +116,10 @@ type eventPayload struct {
 	TransactionRef     string        `json:"transaction_ref"`
 	ReaderID           string        `json:"reader_id"`   // ut-docs#6566: per-call reader (authorize)
 	ReaderKind         string        `json:"reader_kind"` // display only
-	Op                 string        `json:"op"`          // payment.sumup.readers: "state"
-	Readers            []string      `json:"readers"`     // payment.sumup.readers: refs to check
+	Tip                int64         `json:"tip"`         // the till's own tip, already part of amount
+	WaitSeconds        float64       `json:"authorize_wait_seconds"`
+	Op                 string        `json:"op"`      // payment.sumup.readers: "state"
+	Readers            []string      `json:"readers"` // payment.sumup.readers: refs to check
 	OriginalPayments   []origPayment `json:"original_payments"`
 	EventID            string        `json:"-"` // set from the event envelope
 	Now                int64         `json:"-"` // unix seconds at the plugin's start (refunds)
@@ -126,6 +129,15 @@ type event struct {
 	ID      string       `json:"id"`
 	Type    string       `json:"type"`
 	Payload eventPayload `json:"payload"`
+}
+
+// wait is how long the till lets this authorize call run; 0 = not sent (a till
+// older than v0.45.1 stops it after 30 s).
+func (p eventPayload) wait() time.Duration {
+	if p.WaitSeconds < 1 {
+		return 0
+	}
+	return time.Duration(min(p.WaitSeconds, maxDeclaredWait.Seconds())) * time.Second
 }
 
 func parseEvent(raw []byte) event {
