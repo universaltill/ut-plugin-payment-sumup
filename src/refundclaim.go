@@ -19,6 +19,9 @@ import (
 // claimLease: a claim older than this belongs to a call that died (the till
 // stops a plugin call long before). Such a call sent nothing after its claim
 // unless it wrote "sending" first, and then its record answers, not the claim.
+// A claim dated more than claimLease ahead is dead too: a clock set back must
+// not hold up a repeat for as long as it was wrong. Dead claims of the id are
+// deleted when seen.
 const claimLease = 2 * time.Minute
 
 func claimPrefix(id string) string { return "rc-" + shortHash(id, 20) + "-" }
@@ -35,7 +38,7 @@ func (st refundStore) claim(id string, now int64) (release func(), reason string
 	_, _ = rand.Read(nonce[:])
 	prefix := claimPrefix(id)
 	name := prefix + strconv.FormatInt(now, 10) + "-" + hex.EncodeToString(nonce[:])
-	if err := st.blobs.put(name, []byte("{}")); err != nil {
+	if err := st.putChecked(name, []byte("{}")); err != nil { // read back: a lost claim reopens the window
 		return nil, declineRefundNotSent
 	}
 	release = func() { _ = st.blobs.del(name) }
@@ -50,8 +53,13 @@ func (st refundStore) claim(id string, now int64) (release func(), reason string
 			continue
 		}
 		at, err := strconv.ParseInt(strings.SplitN(rest, "-", 2)[0], 10, 64)
-		if err != nil || at < now-int64(claimLease.Seconds()) {
-			continue // not ours to read, or a call that died
+		lease := int64(claimLease.Seconds())
+		switch {
+		case err != nil:
+			continue // not ours to read
+		case at < now-lease || at > now+lease:
+			_ = st.blobs.del(n) // a call that died, or a clock that was wrong
+			continue
 		}
 		logf("sumup: the same refund runs in another call; nothing is sent")
 		release()

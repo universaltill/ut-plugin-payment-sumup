@@ -18,3 +18,14 @@ moved: that is the record's job, and a call writes "sending" before its request.
 
 Mutations checked one at a time: re-read after the claim, the claim itself, the lease, the shared-reader check and the warning
 were each removed or changed. Every change failed a test.
+
+## Third look (at 1801fca)
+
+| Finding | Fix | Test |
+|---|---|---|
+| A claim the store takes but does not keep reopened the window (back=1000) | The claim is written with `putChecked` (read back). With a store that keeps no claim nothing is sent at all (`refund_not_sent`), as for a record that does not read back; the test's "exactly 500" became "never more than 500, refund_not_sent" | `TestRev3_ClaimThatDoesNotReadBack` (red: back=1000) |
+| A claim dated in the future held a repeat for as long as the clock was wrong | More than 2 minutes ahead counts as dead (the coordinator's rule; the reviewer's test expected an hour-ahead claim to hold, changed in `src/review37_test.go`) | `TestRev3_DeadClaimAndClock` (red: -3600 and -121 held) |
+| A claim that cannot be written: the mutant survived | Test only | `TestClaimNotWrittenIsNotSent` |
+| Expired claims stayed | Dead claims of the same id are deleted when seen; other ids' stay | `TestExpiredClaimsAreDeleted` (red) |
+| README | "After outcome unknown, repeating the same refund works after two minutes" | - |
+

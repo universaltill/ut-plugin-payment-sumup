@@ -149,3 +149,45 @@ func TestSameIDEndedJustBeforeTheClaim(t *testing.T) {
 		}
 	}
 }
+
+// failingClaims refuses every claim write; the rest works.
+type failingClaims struct{ *fakeBlobs }
+
+func (f failingClaims) put(name string, b []byte) error {
+	if strings.HasPrefix(name, "rc-") {
+		return fmt.Errorf("blob: -2")
+	}
+	return f.fakeBlobs.put(name, b)
+}
+
+// A claim that cannot be written: nothing was sent, and the till may say so.
+func TestClaimNotWrittenIsNotSent(t *testing.T) {
+	for _, legs := range []bool{false, true} {
+		s := newShop()
+		w := &till{t: t, s: s, kv: memKV{}, links: linkStore{blobs: failingClaims{newFakeBlobs()}}, legs: legs}
+		if r := w.refund("e1", 500); r != declineRefundNotSent || s.posts != 0 {
+			t.Errorf("legs=%v: %q posts=%d", legs, r, s.posts)
+		}
+	}
+}
+
+// Expired claims of the same id are deleted when seen; another id's stay.
+func TestExpiredClaimsAreDeleted(t *testing.T) {
+	s := newShop()
+	b := newFakeBlobs()
+	w := &till{t: t, s: s, kv: memKV{}, links: linkStore{blobs: b}}
+	old := fmt.Sprintf("%s%d-aaaaaa", claimPrefix("e1"), s.now-600)
+	future := fmt.Sprintf("%s%d-bbbbbb", claimPrefix("e1"), s.now+3600)
+	other := fmt.Sprintf("%s%d-cccccc", claimPrefix("e9"), s.now-600)
+	for _, n := range []string{old, future, other} {
+		b.put(n, []byte("{}"))
+	}
+	if r := w.refund("e1", 500); r != "" {
+		t.Fatalf("%q", r)
+	}
+	for n, want := range map[string]bool{old: false, future: false, other: true} {
+		if _, there := b.m[n]; there != want {
+			t.Errorf("%s there=%v", n, there)
+		}
+	}
+}

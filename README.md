@@ -166,6 +166,10 @@ only for the refund it names:
   refund of that amount that the till has not booked, at any time. Then nothing
   is sent: SumUp's record counts more than the choice.
 
+**Repeating a refund at once.** If the same refund is still running in another
+call, the repeat sends nothing and answers "outcome unknown". After two minutes
+repeating the same refund works again.
+
 **The way out for the shop, till v0.45.0.** While a refund is unknown the sale
 takes no other refund, cash neither.
 
