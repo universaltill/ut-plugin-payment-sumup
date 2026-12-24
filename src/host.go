@@ -119,6 +119,7 @@ type eventPayload struct {
 	Readers            []string      `json:"readers"`     // payment.sumup.readers: refs to check
 	OriginalPayments   []origPayment `json:"original_payments"`
 	EventID            string        `json:"-"` // set from the event envelope
+	Now                int64         `json:"-"` // unix seconds at the plugin's start (refunds)
 }
 
 type event struct {

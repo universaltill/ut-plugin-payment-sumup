@@ -157,7 +157,7 @@ func TestLegsSendingFullResend(t *testing.T) {
 	if _, dec := refundSale(api, testMerchant, kv, links, p); dec != declineRefundPartial {
 		t.Fatalf("dec=%q, want refund_partial", dec)
 	}
-	id, dec := refundSale(api, testMerchant, kv, links, p) // resend gets 409 "nothing left": ours
+	id, dec := refundSale(api, testMerchant, kv, links, p) // resend gets 422 "nothing left": ours
 	if dec != "" || id != "txn-A" || api.refunded["txn-B"] != 2000 || api.refunded["txn-A"] != 3000 {
 		t.Fatalf("id=%q dec=%q refunded=%v", id, dec, api.refunded)
 	}

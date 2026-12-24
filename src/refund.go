@@ -27,17 +27,25 @@ func refundPath(merchantCode, txnID string) string {
 	return "/v1.0/merchants/" + url.PathEscape(merchantCode) + "/payments/" + url.PathEscape(txnID) + "/refunds"
 }
 
-// refundOne asks SumUp to refund amount (integer minor units) on one
+// refundReply is SumUp's answer to one refund request.
+type refundReply struct {
+	done        bool
+	tooLarge    bool   // definite: this transaction cannot take that refund
+	nothingLeft bool   // definite: everything was given back already
+	reason      string // "" when done; "network_error" = unknown
+}
+
+// sendRefund asks SumUp to refund amount (integer minor units) on one
 // transaction.
-func refundOne(api sumupAPI, merchantCode, txnID string, amount int64) (done, tooLarge bool, reason string) {
+func sendRefund(api sumupAPI, merchantCode, txnID string, amount int64) refundReply {
 	reqBody, _ := json.Marshal(map[string]any{"amount": amount})
 	body, status, ok := api.call("POST", refundPath(merchantCode, txnID), reqBody)
 	if !ok {
-		return false, false, "network_error"
+		return refundReply{reason: "network_error"}
 	}
 	// The v1.0 endpoint answers 201 on success; treat any 2xx as success.
 	if status >= 200 && status < 300 {
-		return true, false, ""
+		return refundReply{done: true}
 	}
 	var errResp struct {
 		Message string `json:"message"`
@@ -45,9 +53,16 @@ func refundOne(api sumupAPI, merchantCode, txnID string, amount int64) (done, to
 	}
 	_ = json.Unmarshal(body, &errResp)
 	if status >= 500 {
-		return false, false, "network_error" // a 5xx may have been applied: unknown
+		return refundReply{reason: "network_error"} // a 5xx may have been applied: unknown
 	}
-	return false, sumupTooLarge(status), firstNonEmpty(errResp.Error, errResp.Message, "refund_failed")
+	return refundReply{tooLarge: sumupTooLarge(status), nothingLeft: nothingLeft(status, body),
+		reason: firstNonEmpty(errResp.Error, errResp.Message, "refund_failed")}
+}
+
+// refundOne is sendRefund for a first try.
+func refundOne(api sumupAPI, merchantCode, txnID string, amount int64) (done, tooLarge bool, reason string) {
+	r := sendRefund(api, merchantCode, txnID, amount)
+	return r.done, r.tooLarge, r.reason
 }
 
 const (
@@ -67,6 +82,11 @@ type refundRecord struct {
 	// Legs is set only by a per-leg refund (v1.7.0, ut-docs#6603); a v1.6.0
 	// record has none and is read as one whole-amount refund on Ref.
 	Legs []legRecord `json:"legs,omitempty"`
+	// Since v1.14.0 (refundproof.go): what was sent, when (unix seconds) and,
+	// once matched, SumUp's refund event id. Unused when Legs is set.
+	Amount int64 `json:"amount,omitempty"`
+	At     int64 `json:"at,omitempty"`
+	Ev     int64 `json:"ev,omitempty"`
 }
 
 // legRecord is one leg of a per-leg refund; State "" = not sent, "sending",
@@ -75,6 +95,8 @@ type legRecord struct {
 	Ref    string `json:"ref"`
 	Amount int64  `json:"amount"`
 	State  string `json:"state,omitempty"`
+	At     int64  `json:"at,omitempty"` // as in refundRecord
+	Ev     int64  `json:"ev,omitempty"`
 }
 
 func loadRefundRecords(kv kvStore) []refundRecord {
@@ -127,10 +149,8 @@ func legTotal(p eventPayload, ref string) int64 {
 // A demo- reference is approved without a call; a real one needs api (nil =
 // no key: no_api_key). With an event id, a record is written before the
 // call: a repeat of a finished refund is answered from it; a retry after a
-// lost reply goes to the SAME leg only, and only when it is a full refund of
-// that leg (SumUp then answering "nothing left" is our own refund); a partial
-// one cannot be told apart from a second refund, so it declines
-// refund_outcome_unknown rather than risk paying twice.
+// lost reply is settled on the SAME transaction only (settleRefund,
+// refundproof.go) and is refund_outcome_unknown when SumUp shows no proof.
 func refundSale(api sumupAPI, merchantCode string, kv kvStore, links linkStore, p eventPayload) (txnID, decline string) {
 	if perLegMode(p) {
 		return refundLegs(api, merchantCode, kv, p)
@@ -149,18 +169,14 @@ func refundSale(api sumupAPI, merchantCode string, kv kvStore, links linkStore, 
 			if strings.TrimSpace(merchantCode) == "" {
 				return "", declineNoMerchantCode
 			}
-			if t := legTotal(p, rec.Ref); t == 0 || p.Amount < t {
-				return "", declineRefundUnknown
+			t := legTotal(p, rec.Ref)
+			ev, done, reason := settleRefund(api, merchantCode, kv, p.EventID, rec.Ref, p.Amount, rec.At, t > 0 && p.Amount >= t)
+			if !done {
+				return "", reason // the record stays: a later retry looks again
 			}
-			done, tooLarge, reason := refundOne(api, merchantCode, rec.Ref, p.Amount)
-			if done || tooLarge {
-				saveRefundRecord(kv, refundRecord{ID: p.EventID, Ref: rec.Ref, State: "done"})
-				return rec.Ref, ""
-			}
-			if reason != "network_error" {
-				saveRefundRecord(kv, refundRecord{ID: p.EventID}) // definite: start fresh next time
-			}
-			return "", reason
+			rec.State, rec.Amount, rec.Ev = "done", p.Amount, ev
+			saveRefundRecord(kv, rec)
+			return rec.Ref, ""
 		}
 	}
 	refs := refundRefs(kv, links, p, "sale_txn:")
@@ -181,7 +197,7 @@ func refundSale(api sumupAPI, merchantCode string, kv kvStore, links linkStore, 
 		if p.EventID != "" {
 			// Fail closed: without the "sending" record a lost reply would be
 			// retried as a new refund (double refund, ut-docs#6650).
-			if err := saveRefundRecord(kv, refundRecord{ID: p.EventID, Ref: id, State: "sending"}); err != nil {
+			if err := saveRefundRecord(kv, refundRecord{ID: p.EventID, Ref: id, State: "sending", Amount: p.Amount, At: p.Now}); err != nil {
 				saveRefundRecord(kv, refundRecord{ID: p.EventID}) // best effort: no stale earlier candidate
 				return "", declineRefundStorage
 			}
@@ -189,7 +205,7 @@ func refundSale(api sumupAPI, merchantCode string, kv kvStore, links linkStore, 
 		done, tooLarge, reason := refundOne(api, merchantCode, id, p.Amount)
 		if done {
 			if p.EventID != "" {
-				saveRefundRecord(kv, refundRecord{ID: p.EventID, Ref: id, State: "done"})
+				saveRefundRecord(kv, refundRecord{ID: p.EventID, Ref: id, State: "done", Amount: p.Amount, At: p.Now})
 			}
 			logf("sumup: REFUNDED %d on %s", p.Amount, maskRef(id))
 			return id, ""

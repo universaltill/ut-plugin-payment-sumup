@@ -161,13 +161,21 @@ func refundLegs(api sumupAPI, merchantCode string, kv kvStore, p eventPayload) (
 		case strings.HasPrefix(l.Ref, demoRefPrefix):
 			rec.Legs[i].State = "done" // test-mode leg: nothing to send
 			continue
-		case st == "sending" && !l.Full:
-			// A partial refund cannot be told apart from a second one.
-			logf("sumup: refund leg %s (%d) outcome unknown", maskRef(l.Ref), l.Amount)
+		case st == "sending":
+			ev, done, reason := settleRefund(api, merchantCode, kv, p.EventID, l.Ref, l.Amount, rec.Legs[i].At, l.Full)
+			if !done {
+				logf("sumup: refund leg %s (%d) outcome unknown", maskRef(l.Ref), l.Amount)
+				if reason == "network_error" && doneBefore(len(legs)) {
+					return "", declineRefundPartial
+				}
+				return "", reason // the record stays: a later retry looks again
+			}
+			rec.Legs[i].State, rec.Legs[i].Ev = "done", ev
 			save()
-			return "", declineRefundUnknown
+			logf("sumup: REFUNDED %d on %s", l.Amount, maskRef(l.Ref))
+			continue
 		}
-		resend := st == "sending"
+		rec.Legs[i].At = p.Now
 		rec.Legs[i].State = "sending"
 		if err := save(); err != nil {
 			// Fail closed (ut-docs#6650): no record, no call.
@@ -177,8 +185,8 @@ func refundLegs(api sumupAPI, merchantCode string, kv kvStore, p eventPayload) (
 			}
 			return "", declineRefundStorage
 		}
-		done, tooLarge, reason := refundOne(api, merchantCode, l.Ref, l.Amount)
-		if done || (resend && tooLarge) { // resend: SumUp says nothing left = ours
+		done, _, reason := refundOne(api, merchantCode, l.Ref, l.Amount)
+		if done {
 			rec.Legs[i].State = "done"
 			save()
 			logf("sumup: REFUNDED %d on %s", l.Amount, maskRef(l.Ref))

@@ -336,6 +336,7 @@ func main() {
 	amount := ev.Payload.Amount
 	curEventID = ev.ID
 	ev.Payload.EventID = ev.ID
+	ev.Payload.Now = start.Unix()
 
 	// The reader setup card (setupview.go; dark unless the capabilities
 	// preview is on, darkgate.go): view + actions, own answer.
@@ -470,7 +471,7 @@ func readersHook(p eventPayload) {
 func refundTxn(apiKey string, testMode bool, p eventPayload, currency string) {
 	var api sumupAPI // nil without a key: a real reference then declines no_api_key
 	if apiKey != "" {
-		api = hostSumUp{apiKey: apiKey}
+		api = refundAPIFor(setting, hostSumUp{apiKey: apiKey})
 	}
 	id, reason := refundSale(api, strings.TrimSpace(setting("sumup_merchant_code")), pluginKV, pluginLinks, p)
 	if reason == declineUnknownOriginal && testMode {
