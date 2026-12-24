@@ -1,7 +1,7 @@
 {
   "id": "com.universaltill.payment-sumup",
   "name": "SumUp Card Payments",
-  "version": "1.13.0",
+  "version": "1.14.0",
   "description": "Take card payments through SumUp. With a SumUp Solo reader added on the till's Card readers page (Settings -> Payments -> Card readers, Universal Till 0.36.3 or later), the till drives the reader directly for a real card-present tap/insert, and a tip the customer picks on the reader syncs back to the till automatically. With test mode switched on (sumup_test_mode) it runs in test mode: no card is charged and nothing is sent to SumUp (amounts ending .13 decline, .99 time out, anything else approves). Refunding a SumUp reader sale on the till refunds the original transaction automatically (a refund of a test-mode sale is approved with nothing to send back). Without a reader or with no API key a payment is declined, never approved as a test. Cards are charged in your shop's currency; the currency setting can pin it, and a choice that does not match the till's currency is declined rather than charged. Set your SumUp API key and merchant code in the settings; Universal Till's own SumUp affiliate key is built in, and the affiliate app id defaults to Universal Till's.",
   "author": "Universal Till",
   "website": "https://universaltill.com",
@@ -28,7 +28,10 @@
       "key": "sumup",
       "label": "Card (SumUp)",
       "sort_order": 5,
-      "trigger_event": "payment.sumup.requested"
+      "trigger_event": "payment.sumup.requested",
+      "config": {
+        "authorize_wait_seconds": 225
+      }
     }
   ],
   "settings": [
@@ -221,6 +224,19 @@
           "never"
         ]
       }
+    },
+    {
+      "key": "sumup_refund_legacy_api",
+      "default_value": "false",
+      "scope": "global",
+      "label": "payment_sumup.refund_legacy_api.label",
+      "help": "payment_sumup.refund_legacy_api.help",
+      "show_when": {
+        "key": "sumup_app_id",
+        "in": [
+          "never"
+        ]
+      }
     }
   ],
   "entrypoint": "./bin/plugin.wasm",
@@ -244,6 +260,10 @@
     {
       "event": "payment.sumup.receipt",
       "action": "sumup.receipt"
+    },
+    {
+      "event": "payment.sumup.cancel",
+      "action": "sumup.cancel"
     }
   ],
   "views_used": [

@@ -1,0 +1,31 @@
+{
+  "_comment": "The SumUp card-reader setup card (src/setupview.go). Kept out of manifest.json: tills older than 0.43.0 refuse a manifest with slot payments.providers, and no till enforces min_pos_version before installing an update. scripts/dev-bundle.sh merges it for a local debug till; the release that turns the card on merges it into manifest.json.",
+  "min_pos_version": "0.43.0",
+  "permissions": [
+    "ui:page",
+    "ui:slot:payments.providers"
+  ],
+  "entries": [
+    {
+      "type": "page",
+      "key": "setup",
+      "label": "payment_sumup.setup.title",
+      "route": "/plugin/com.universaltill.payment-sumup/setup",
+      "view": "com.universaltill.payment-sumup.setup",
+      "slot": "payments.providers"
+    }
+  ],
+  "hooks": [
+    {
+      "event": "ui.view.ask",
+      "action": "setup.view"
+    },
+    {
+      "event": "ui.action.ask",
+      "action": "setup.action"
+    }
+  ],
+  "setting_defaults": {
+    "sumup_capabilities_preview": "true"
+  }
+}
