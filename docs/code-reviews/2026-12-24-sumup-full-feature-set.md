@@ -17,7 +17,8 @@ Tested only against fakes made from SumUp's public docs. No real SumUp account, 
 ## Behind `sumup_capabilities_preview` (default off)
 
 The till's wait, Cancel, definite ends through Get a Reader Checkout, tip screen only when it fits, card lines on
-the receipt, Go polling until final, the till's own tip sent to Go, own texts for refused reader settings.
+the receipt, Go polling until final, the till's own tip sent to Go, own texts for refused reader settings, and the outcome lookup
+`payment.sumup.status` (built against the PROPOSED text of ut-docs PR 8775; no released till calls it).
 
 ## Risks for the reviewer
 
@@ -37,7 +38,7 @@ the receipt, Go polling until final, the till's own tip sent to Go, own texts fo
 ## Tests
 
 - Red first: refund retries (`src/refundproof_test.go`), wait/cancel/ends (`src/readerwait_test.go`), Go polling and
-  receipt (`src/gowait_test.go`), settings answers and manifest (`src/settingstypes_test.go`).
+  receipt (`src/gowait_test.go`), outcome lookup (`src/status_test.go`), settings answers and manifest (`src/settingstypes_test.go`).
 - The refund fakes now answer 422 `max_refundable_amount: 0` when nothing is left (SumUp's documented answer; they
   said 409 before), and one Go test expects `payment_failed` instead of `failed`.
 - Run once by hand in universal-till's own runtime (origin/main) with a fake SumUp behind its HTTP client: paid with

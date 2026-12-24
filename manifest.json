@@ -264,6 +264,10 @@
     {
       "event": "payment.sumup.cancel",
       "action": "sumup.cancel"
+    },
+    {
+      "event": "payment.sumup.status",
+      "action": "sumup.status"
     }
   ],
   "views_used": [

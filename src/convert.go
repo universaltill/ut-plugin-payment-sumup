@@ -38,6 +38,7 @@ type transactionPollEntry struct {
 	ID        string          `json:"id"`
 	Status    string          `json:"status"`
 	TipAmount json.RawMessage `json:"tip_amount"`
+	Amount    json.RawMessage `json:"amount"` // tip included
 	// For the receipt only (receipttext.go); raw, so that an odd shape can
 	// never hide a payment.
 	Code         json.RawMessage `json:"transaction_code"`

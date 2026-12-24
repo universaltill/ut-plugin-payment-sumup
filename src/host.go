@@ -118,6 +118,7 @@ type eventPayload struct {
 	ReaderKind         string        `json:"reader_kind"` // display only
 	Tip                int64         `json:"tip"`         // the till's own tip, already part of amount
 	WaitSeconds        float64       `json:"authorize_wait_seconds"`
+	Kind               string        `json:"kind"`    // payment.sumup.status: authorize, capture or release
 	Op                 string        `json:"op"`      // payment.sumup.readers: "state"
 	Readers            []string      `json:"readers"` // payment.sumup.readers: refs to check
 	OriginalPayments   []origPayment `json:"original_payments"`

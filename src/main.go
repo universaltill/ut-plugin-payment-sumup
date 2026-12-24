@@ -354,6 +354,16 @@ func main() {
 		os.Exit(approvedExit)
 	}
 
+	// What happened to a payment (status.go): read only.
+	if strings.HasSuffix(ev.Type, ".status") {
+		out, ok := statusHookFromSettings(setting, newHostSumUp, pluginKV, realClock{}, ev.Payload)
+		if !ok {
+			os.Exit(declinedExit)
+		}
+		_, _ = os.Stdout.Write(append(out, '\n'))
+		os.Exit(approvedExit)
+	}
+
 	// Receipt card block (receipt.go): read-only, never part of an authorize;
 	// answers not_enabled with no SumUp call while the preview is off.
 	if strings.HasSuffix(ev.Type, ".receipt") {

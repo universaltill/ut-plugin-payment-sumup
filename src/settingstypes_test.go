@@ -125,8 +125,9 @@ func TestManifestDeclaresWaitCancelAndTheRefundSwitch(t *testing.T) {
 	if m.Entries[0].Config["authorize_wait_seconds"] != 285.0 {
 		t.Errorf("config %v", m.Entries[0].Config)
 	}
-	cancel, legacy := false, false
+	cancel, legacy, status := false, false, false
 	for _, h := range m.Hooks {
+		status = status || h.Event == "payment.sumup.status" && h.Action == "sumup.status"
 		cancel = cancel || h.Event == "payment.sumup.cancel" && h.Action == "sumup.cancel"
 	}
 	for _, s := range m.Settings {
@@ -134,7 +135,7 @@ func TestManifestDeclaresWaitCancelAndTheRefundSwitch(t *testing.T) {
 			legacy = s.Default == "false" && len(s.ShowWhen.In) == 1 && s.ShowWhen.In[0] == "never"
 		}
 	}
-	if !cancel || !legacy {
+	if !cancel || !legacy || !status {
 		t.Errorf("cancel hook %v, hidden refund setting off %v", cancel, legacy)
 	}
 }

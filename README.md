@@ -220,6 +220,9 @@ With it on (v1.14.0):
   nobody finished is `reader_timeout` and a failed one `payment_failed`.
   Without that proof it stays `outcome_unknown`, and the next tap on Pay
   settles it first and never starts a second payment by itself.
+- **Outcome lookup** (hook `payment.sumup.status`): what SumUp knows about a
+  payment whose outcome the till does not know. Built against the proposed
+  contract text of ut-docs#6577; no released till calls it yet.
 - **Tip screen**: `sumup_tip_percents` (three percentages) and
   `sumup_tip_timeout` (30 to 120 seconds). It is left out when the till does
   not wait long enough for it.
