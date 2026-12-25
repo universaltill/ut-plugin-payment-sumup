@@ -7,6 +7,7 @@ package main
 import (
 	"encoding/json"
 	"net/url"
+	"slices"
 	"strings"
 )
 
@@ -176,12 +177,15 @@ func refundAny(api sumupAPI, merchantCode string, kv kvStore, links linkStore, p
 	// Every payment of the sale is looked at before anything is sent. "Whole" only
 	// counts with one candidate: the refund could go to another payment.
 	beside := map[string]map[string]bool{}
+	if !st.closedNotMade(api, merchantCode, p, slices.Clone(refs)) {
+		return "", declineRefundNotSent
+	}
 	for _, id := range refs {
 		if strings.HasPrefix(id, demoRefPrefix) {
 			continue
 		}
 		t := legTotal(p, id)
-		b, blocked := st.settleOthers(api, merchantCode, p.EventID, id, p.Amount, len(refs) == 1 && t > 0 && p.Amount >= t, p.ClosedRefunds)
+		b, blocked := st.settleOthers(api, merchantCode, p, id, p.Amount, len(refs) == 1 && t > 0 && p.Amount >= t)
 		if blocked {
 			logf("sumup: an earlier refund on %s is not settled on the till; nothing more is sent", maskRef(id))
 			return "", declineRefundNotSent

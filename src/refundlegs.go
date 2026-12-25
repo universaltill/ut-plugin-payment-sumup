@@ -168,12 +168,21 @@ func refundLegs(api sumupAPI, merchantCode string, st refundStore, p eventPayloa
 
 	// 2. Other refunds of these payments, before the first call.
 	beside := make([]map[string]bool, len(legs))
+	var refs []string
+	open := false
+	for i, l := range legs {
+		refs = append(refs, l.Ref)
+		open = open || rec.Legs[i].State == ""
+	}
+	if open && !st.closedNotMade(api, merchantCode, p, refs) {
+		return "", declineRefundNotSent
+	}
 	for i, l := range legs {
 		if rec.Legs[i].State != "" {
 			continue
 		}
 		blocked := false
-		if beside[i], blocked = st.settleOthers(api, merchantCode, p.EventID, l.Ref, l.Amount, l.Full, p.ClosedRefunds); blocked {
+		if beside[i], blocked = st.settleOthers(api, merchantCode, p, l.Ref, l.Amount, l.Full); blocked {
 			logf("sumup: an earlier refund on %s is not settled on the till; nothing more is sent", maskRef(l.Ref))
 			return "", declineRefundNotSent
 		}

@@ -76,7 +76,12 @@ type txView struct {
 	amount  int64 // all that the payment took, tip included; 0 = not known
 	refunds []refundSeen
 	rows    bool // refunds come from the history, not from the events
-	unclear bool // a refund that is not final or not complete, or the history could not be read
+	// back is what SumUp shows as given back: the sum of refunds, or the payment's
+	// refunded_amount in the history when that is more. backKnown: that field was
+	// there. A missing or null one proves nothing.
+	back      int64
+	backKnown bool
+	unclear   bool // a refund that is not final or not complete, or the history could not be read
 }
 
 // takes: amount is the whole payment by SumUp's own figure. The till may not
@@ -117,10 +122,14 @@ func readTransaction(api sumupAPI, merchantCode, txnID string) txView {
 	if detailed := pick(t.Detailed); len(v.refunds) == 0 {
 		v.refunds = detailed
 	}
-	rows, read := refundRows(api, merchantCode, t.Code)
+	rows, total, read := refundRows(api, merchantCode, t.Code)
 	if len(v.refunds) == 0 && len(rows) > 0 {
 		v.refunds, v.rows = rows, true
 	}
+	for _, r := range v.refunds {
+		v.back += r.minor
+	}
+	v.back, v.backKnown = max(v.back, total), read && total >= 0
 	isUnclear := func(r refundSeen) bool { return !r.clear() }
 	v.unclear = v.unclear || !read || slices.ContainsFunc(v.refunds, isUnclear) || slices.ContainsFunc(rows, isUnclear)
 	return v
@@ -130,16 +139,18 @@ const historyLimit = 100
 
 // refundRows reads the REFUND rows of one payment from the transaction history.
 // ok = the history is known: it shows the payment itself, and all of its rows.
-func refundRows(api sumupAPI, merchantCode, code string) (rows []refundSeen, ok bool) {
+// total is the payment's refunded_amount, -1 when SumUp does not say it.
+func refundRows(api sumupAPI, merchantCode, code string) (rows []refundSeen, total int64, ok bool) {
+	total = -1
 	if code == "" {
-		return nil, false
+		return nil, total, false
 	}
 	base := "/v2.1/merchants/" + url.PathEscape(merchantCode) + "/transactions/history"
 	path := base + "?limit=" + strconv.Itoa(historyLimit) + "&transaction_code=" + url.QueryEscape(code)
 	for page := 0; page < historyPages; page++ {
 		body, status, answered := api.call("GET", path, nil)
 		if !answered || status != 200 {
-			return nil, false
+			return nil, -1, false
 		}
 		var h struct {
 			Items []struct {
@@ -149,6 +160,7 @@ func refundRows(api sumupAPI, merchantCode, code string) (rows []refundSeen, ok 
 				Type      string          `json:"type"`
 				Status    string          `json:"status"`
 				Amount    json.RawMessage `json:"amount"`
+				Refunded  json.RawMessage `json:"refunded_amount"` // major units, on the PAYMENT row
 				Timestamp string          `json:"timestamp"`
 			} `json:"items"`
 			Links []struct {
@@ -157,7 +169,7 @@ func refundRows(api sumupAPI, merchantCode, code string) (rows []refundSeen, ok 
 			} `json:"links"`
 		}
 		if json.Unmarshal(body, &h) != nil {
-			return nil, false
+			return nil, -1, false
 		}
 		for _, i := range h.Items {
 			switch {
@@ -166,6 +178,9 @@ func refundRows(api sumupAPI, merchantCode, code string) (rows []refundSeen, ok 
 				rows = append(rows, refundSeen{}) // could be a refund of this payment
 			case i.Type == "PAYMENT":
 				ok = true
+				if minor, known := knownMinor(i.Refunded); known {
+					total = max(total, minor)
+				}
 			case i.Type == "REFUND" && i.Status != "FAILED" && i.Status != "CANCELLED":
 				rows = append(rows, seenRefund(rowID(firstNonEmpty(i.ID, i.TxnID)), i.Amount, i.Timestamp, i.Status))
 			}
@@ -178,13 +193,13 @@ func refundRows(api sumupAPI, merchantCode, code string) (rows []refundSeen, ok 
 		}
 		switch {
 		case next == "" && len(h.Items) >= historyLimit:
-			return nil, false // a full page and no link: more rows may exist
+			return nil, -1, false // a full page and no link: more rows may exist
 		case next == "":
-			return rows, ok
+			return rows, total, ok
 		}
 		path = nextPage(base, next)
 	}
-	return nil, false // more pages than we read: not known
+	return nil, -1, false // more pages than we read: not known
 }
 
 // historyPages: pages of the history read at most (SumUp's default page is 10,
