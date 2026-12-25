@@ -225,12 +225,11 @@ func TestWholeRefundPassesAnOpenPart(t *testing.T) {
 	})
 }
 
-// Third review: an open part refund never ends because time has passed while
-// SumUp's answer is not clear. A clear one (its total is there and nothing went
-// back) does end it: TestARefundThatWasNeverMadeDoesNotBlockWithoutEnd.
-func TestOpenPartNeverEndsByTimeAlone(t *testing.T) {
+// Third review: an open part refund never ends because time has passed, whatever
+// SumUp does not show. Only proof that it was made ends it here.
+func TestOpenPartNeverEndsByTime(t *testing.T) {
 	for name, world := range map[string]func(s *shopSumUp){
-		"nothing refunded, amount null": func(s *shopSumUp) { s.loseUnsent, s.refunded = true, "null" },
+		"nothing refunded at SumUp": func(s *shopSumUp) { s.loseUnsent = true },
 		"late history row, amount null": func(s *shopSumUp) {
 			s.refunded = "null"
 			s.row = func(i int, r shopRefund) string {
@@ -239,6 +238,7 @@ func TestOpenPartNeverEndsByTimeAlone(t *testing.T) {
 		},
 		"no events, amount null":        func(s *shopSumUp) { s.hideEvents, s.refunded = true, "null" },
 		"no events, amount missing":     func(s *shopSumUp) { s.hideEvents, s.refunded = true, "-" },
+		"no events, amount 0":           func(s *shopSumUp) { s.hideEvents, s.refunded = true, "0" },
 		"no events, the amount changed": func(s *shopSumUp) { s.hideEvents = true },
 		"no history":                    func(s *shopSumUp) { s.hideEvents, s.noHistory = true, true },
 		"transaction not readable":      func(s *shopSumUp) { s.unreadable = true },
@@ -355,7 +355,8 @@ func TestPendingRefundNeverEndsByTime(t *testing.T) {
 			w.want("e2", 500, declineRefundNotSent, 1, 500)
 			w.want("e3", 1250, declineRefundNotSent, 1, 500)
 			w.s.refunds["txn-1"][0].status = "FAILED"
-			w.want("e4", 500, "", 2, 500) // SumUp clearly shows that it was not made
+			w.want("e4", 500, declineRefundNotSent, 1, 0) // no proof that it was made
+			w.want("e5", 1250, "", 2, 1250)
 		})
 	}
 }

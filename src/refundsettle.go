@@ -25,11 +25,9 @@ import (
 // (developer.sumup.com/api/transactions/refund, `amount`, read 2026-12-24). It
 // does not say how a pending refund counts, so one that is not final or not clear blocks.
 //
-// Time alone never ends an open part refund: SumUp may not show it
-// (refundproof.go). Its answer has to show clearly that nothing went back
-// (neverMade, refundnotmade.go).
+// Time never ends an open part refund: SumUp may not show it (refundproof.go).
 func (st refundStore) settleOthers(api sumupAPI, merchantCode string, p eventPayload, ref string, amount int64, whole bool) (beside map[string]bool, blocked bool) {
-	id, now, booked, decided := p.EventID, p.Now, bookedOn(p, ref), decisions(p.ClosedRefunds)
+	id, booked, decided := p.EventID, bookedOn(p, ref), decisions(p.ClosedRefunds)
 	parts, err := st.on(ref, id)
 	if err != nil {
 		return nil, true
@@ -83,8 +81,6 @@ func (st refundStore) settleOthers(api sumupAPI, merchantCode string, p eventPay
 				beside = map[string]bool{}
 			}
 			beside[p.rec.ID] = true
-		case st.neverMade(tx, p, ref, booked, now):
-			err = st.update(p, func(l *legRecord) { l.State = refundVoid })
 		default:
 			blocked = true
 		}

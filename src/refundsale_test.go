@@ -2,12 +2,11 @@ package main
 
 import (
 	"fmt"
-	"strings"
 	"testing"
 )
 
 // An older open refund of the same sale (review of PR 38): on another card, on a
-// clock that was wrong, and one that was never made. No released till sends a
+// clock that was wrong, and one that SumUp does not show. No released till sends a
 // decision or what it has booked.
 
 // on runs refund id of amount on payment ref of sale. others are more payments
@@ -75,21 +74,33 @@ func TestAnOlderRefundOnAnotherCardOfTheSaleBlocks(t *testing.T) {
 	})
 	bothShapes(t, func(w *till) {
 		w.lose(false, "sale-1")
-		w.s.now += 599
-		if r := w.on("txn-2", "sale-1", "e2", 500); r != declineRefundNotSent {
-			t.Errorf("legs=%v never made, too early: %q", w.legs, r)
-		}
-		w.s.now++
-		w.s.unreadable = true
-		if r := w.on("txn-2", "sale-1", "e2", 500); r != declineRefundNotSent {
-			t.Errorf("legs=%v not readable: %q", w.legs, r)
-		}
-		w.s.unreadable = false
-		if r := w.on("txn-2", "sale-1", "e2", 500); r != "" || w.s.back("txn-1") != 0 || w.s.back("txn-2") != 500 {
-			t.Errorf("legs=%v never made: %q, %d and %d", w.legs, r, w.s.back("txn-1"), w.s.back("txn-2"))
+		for _, wait := range []int64{0, 600, 60 * day} { // SumUp not showing it frees nothing
+			w.s.now += wait
+			if r := w.on("txn-2", "sale-1", "e2", 500); r != declineRefundNotSent || w.s.posts != 1 {
+				t.Errorf("legs=%v not shown, %d s later: %q", w.legs, wait, r)
+			}
 		}
 		if r := w.on("txn-1", "sale-1", "e1", 500); r != declineRefundUnknown || w.s.back("txn-1") != 0 {
 			t.Errorf("legs=%v the old one again: %q", w.legs, r)
+		}
+		// The way out on the till: a refund of the whole first card.
+		if r := w.on("txn-1", "sale-1", "e3", 1250); r != "" {
+			t.Errorf("legs=%v the whole first card: %q", w.legs, r)
+		}
+		if r := w.on("txn-2", "sale-1", "e4", 500); r != "" || w.s.back("txn-1") != 1250 || w.s.back("txn-2") != 500 {
+			t.Errorf("legs=%v then the other card: %q, %d and %d", w.legs, r, w.s.back("txn-1"), w.s.back("txn-2"))
+		}
+	})
+	bothShapes(t, func(w *till) { // never made, and a manager says so
+		w.lose(false, "sale-1")
+		w.s.now += 120
+		p := retryPayload(500, origPayment{TransactionRef: "txn-2", Amount: 1250})
+		p.EventID, p.Now, p.ClosedRefunds = "e2", w.s.now, []closedRefund{{RefundID: "e1", Decision: "not_refunded"}}
+		if w.legs {
+			p = perLeg(p)
+		}
+		if _, r := refundSale(w.s, testMerchant, w.kv, w.links, p); r != "" {
+			t.Errorf("legs=%v not refunded: %q", w.legs, r)
 		}
 	})
 }
@@ -155,13 +166,18 @@ func TestADemoRefundIsNotStoppedByAnOlderOneOfTheSale(t *testing.T) {
 // A record from before v1.14.3 names no sale. It counts on its own payment, and for
 // the sale once it was repeated.
 func TestARecordWithoutASale(t *testing.T) {
-	w := newTill(t, newShop()).lose(true, "")
-	w.s.now += 3600
-	a, b := int64(400), int64(100)
-	p := retryPayload(500, origPayment{TransactionRef: "txn-2", Amount: 1250, RefundAmount: &a}, origPayment{TransactionRef: "txn-3", Amount: 1250, RefundAmount: &b})
-	p.EventID, p.Now = "e2", w.s.now
-	if _, r := refundSale(w.s, testMerchant, w.kv, w.links, p); r != "" {
-		t.Errorf("a payment that nobody names: %q", r)
+	for _, made := range []bool{true, false} {
+		w := newTill(t, newShop()).lose(made, "")
+		w.s.now += 3600
+		a, b := int64(400), int64(100)
+		p := retryPayload(500, origPayment{TransactionRef: "txn-2", Amount: 1250, RefundAmount: &a}, origPayment{TransactionRef: "txn-3", Amount: 1250, RefundAmount: &b})
+		p.EventID, p.Now = "e2", w.s.now
+		if _, r := refundSale(w.s, testMerchant, w.kv, w.links, p); r != "" {
+			t.Errorf("made=%v, another card: %q", made, r)
+		}
+		if r := w.on("txn-1", "sale-1", "e3", 300); r != declineRefundNotSent {
+			t.Errorf("made=%v, its own card: %q", made, r)
+		}
 	}
 	bothShapes(t, func(w *till) {
 		w.lose(false, "")
@@ -178,7 +194,7 @@ func TestARecordWithoutASale(t *testing.T) {
 // U2: the clock was ahead at the first refund and was put right.
 func TestAClockThatWasAheadBlocksOnlyForTheWait(t *testing.T) {
 	for _, ahead := range []int64{1, 121, 300, 30 * day} {
-		for _, decision := range []string{"", "not_refunded"} {
+		for _, decision := range []string{"not_refunded"} {
 			for _, made := range []bool{false, true} {
 				bothShapes(t, func(w *till) {
 					real := w.s.now
@@ -192,7 +208,7 @@ func TestAClockThatWasAheadBlocksOnlyForTheWait(t *testing.T) {
 					if r := w.after("e2", 300, decision, nil); r != declineRefundNotSent {
 						t.Errorf("legs=%v %d ahead %q made=%v at once: %q", w.legs, ahead, decision, made, r)
 					}
-					wait := map[string]int64{"": 600, "not_refunded": 120}[decision]
+					wait := int64(120)
 					w.s.now = real + wait - 1
 					if r := w.after("e2", 300, decision, nil); r != declineRefundNotSent {
 						t.Errorf("legs=%v %d ahead %q made=%v too early: %q", w.legs, ahead, decision, made, r)
@@ -209,86 +225,18 @@ func TestAClockThatWasAheadBlocksOnlyForTheWait(t *testing.T) {
 	}
 }
 
-// U4: never made, no decision, another amount.
-func TestARefundThatWasNeverMadeDoesNotBlockWithoutEnd(t *testing.T) {
+// U4: SumUp does not show the first one and nobody decided. Nothing is sent, however
+// long ago it was: that SumUp's refunded_amount is right after a refund is not
+// proven (docs/sandbox-test-plan.md, step 3). The whole payment may still go back.
+func TestARefundSumUpDoesNotShowStillBlocksAPart(t *testing.T) {
 	bothShapes(t, func(w *till) {
 		w.lose(false, "sale-1")
-		w.s.now += 599
-		w.want("e2", 300, declineRefundNotSent, 1, 0)
-		w.s.now++
-		var logged []string
-		old := logHook
-		logHook = func(m string) { logged = append(logged, m) }
-		for _, total := range []string{"null", "-"} {
-			w.s.refunded = total
-			logged = nil
+		for _, wait := range []int64{120, 600, 400 * day} {
+			w.s.now += wait
 			w.want("e2", 300, declineRefundNotSent, 1, 0)
-			if !strings.Contains(strings.Join(logged, "\n"), "does not say how much") {
-				t.Errorf("legs=%v total %s: log %q", w.legs, total, logged)
-			}
 		}
-		logHook = old
-		w.s.refunded = "1.00" // money that nobody knows
-		w.want("e2", 300, declineRefundNotSent, 1, 0)
-		w.s.refunded = ""
-		w.want("e2", 300, "", 2, 300)
-		w.want("e1", 500, declineRefundUnknown, 2, 300)
-		w.want("e3", 100, "", 3, 400)
+		w.want("e3", 1250, "", 2, 1250)
 	})
-	for name, world := range map[string]func(s *shopSumUp){
-		"no history":             func(s *shopSumUp) { s.noHistory = true },
-		"a row without a status": func(s *shopSumUp) { s.refunds["txn-1"] = []shopRefund{{500, sentUnix, "PENDING"}} },
-		"an unreadable row an hour later": func(s *shopSumUp) {
-			s.refunds["txn-1"] = []shopRefund{{0, sentUnix, "FAILED"}}
-			s.row = func(int, shopRefund) string {
-				return refundRowJSON("r", "CODE-txn-1", "null", sentUnix+3600, "SUCCESSFUL")
-			}
-		},
-		"a row without an amount": func(s *shopSumUp) {
-			s.refunds["txn-1"] = []shopRefund{{0, sentUnix, "FAILED"}}
-			s.row = func(int, shopRefund) string { return refundRowJSON("r", "CODE-txn-1", "null", sentUnix, "SUCCESSFUL") }
-		},
-	} {
-		bothShapes(t, func(w *till) {
-			w.lose(false, "sale-1")
-			world(w.s)
-			w.s.now += 10 * day
-			if r := w.refund("e2", 300); r != declineRefundNotSent || w.s.posts != 1 {
-				t.Errorf("legs=%v %s: %q", w.legs, name, r)
-			}
-		})
-	}
-}
-
-// A split refund of which nothing was made, and one of which the first half was.
-func TestAnOpenSplitRefundDoesNotBlockWithoutEnd(t *testing.T) {
-	for _, half := range []string{"nothing", "first made", "first lost and made"} {
-		w := newTill(t, newShop())
-		s := w.s
-		s.captured["txn-2"] = 1250
-		split := func(id string, a, b int64) string {
-			p := retryPayload(a+b, origPayment{TransactionRef: "txn-1", Amount: 1250, RefundAmount: &a}, origPayment{TransactionRef: "txn-2", Amount: 1250, RefundAmount: &b})
-			p.EventID, p.Now = id, s.now
-			_, r := refundSale(s, testMerchant, w.kv, w.links, p)
-			return r
-		}
-		switch half {
-		case "nothing":
-			s.lose, s.loseUnsent = 1, true
-		case "first made":
-			s.onPost = func() { s.onPost = func() { s.lose, s.loseUnsent = 1, true } }
-		default:
-			s.lose = 1
-		}
-		if r := split("e1", 500, 400); r != declineRefundUnknown {
-			t.Fatalf("setup: %q", r)
-		}
-		s.now += 600
-		want := map[string]string{"first lost and made": declineRefundNotSent}[half]
-		if r := split("e2", 90, 80); r != want || want != "" && s.back("txn-2") != 0 {
-			t.Errorf("%s: %q, %d and %d", half, r, s.back("txn-1"), s.back("txn-2"))
-		}
-	}
 }
 
 func TestOfTwoDecisionsTheCarefulOneCounts(t *testing.T) {

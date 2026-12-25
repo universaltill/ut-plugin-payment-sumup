@@ -1,6 +1,6 @@
 # Review record: no refund beside an older one that was made (v1.14.3)
 
-**Independent review: approved at `11f4aa4` with findings U1 to U4 (below), all closed in this PR; those changes are not reviewed yet.** Findings H1 and M1 of the review of ut-docs PR 8818. Contract: ut-docs `reference/payment-provider-contract.md` at `39506191c`. Tested only against the in-repo fakes; no SumUp account was used.
+**Independent review: approved at `11f4aa4` with findings U1 to U4 (below). U1 to U3 are closed in this PR, U4 is left as it was on purpose; those changes are not reviewed yet.** Findings H1 and M1 of the review of ut-docs PR 8818. Contract: ut-docs `reference/payment-provider-contract.md` at `39506191c`. Tested only against the in-repo fakes; no SumUp account was used.
 
 ## The fault
 
@@ -31,11 +31,11 @@ v1.14.2 blocked a new refund beside an older one that SumUp shows as made only w
 | U1: 5.00 made on card 1, no decision, then 5.00 to card 2 of the same sale | sent, 10.00 paid | not sent; a record keeps its sale (`rs-` index) |
 | U2: the clock was 121 s or more ahead at the first refund, then put right | sent at once, both could be paid | the time becomes now, then the normal wait. The test that pinned the fault is changed |
 | U3: a refund that v1.14.2 settled as "made" | another amount was sent | every amount is refused, on v0.45.1 without a way out but SumUp's dashboard (wanted; README) |
-| U4: never made, "Mark as handled", a part refund | refused without end | sent from ten minutes after the first, when SumUp clearly shows that nothing went back; missing or null total: refused, and the log says so |
+| U4: never made, "Mark as handled", a part refund | refused without end | **unchanged: refused.** README and the text below say what helps |
 
-- A split refund that was never made is freed the same way, part by part.
+- U1 has a price on v0.45.1: a refund that was never made, with no decision, now blocks the other cards of its sale too. A refund of the whole first card frees them (tested).
 - A damaged file of a refund from the old list (v1.13.0) stopped every refund of the shop. It counts as open on its own payment only.
-- A record from before v1.14.3 names no sale. It counts on its own payment; for another card it is taken for another sale's, which must not be stopped. Repeating it writes the sale down.
+- A record from before v1.14.3 names no sale. It counts on its own payment, made or not; for another card it is taken for another sale's, which must not be stopped. Repeating it writes the sale down.
 - A refund with nothing older open makes the same two calls as before. A test counts them.
 
 Red before the change (extract):
@@ -43,21 +43,24 @@ Red before the change (extract):
 ```
 0 s later: "", 500 paid                                          (U1)
 121 ahead "not_refunded" made=true at once: ""                   (U2)
-refund e2 of 300: "refund_not_sent", want "" posts=2 back=300    (U4)
-nothing: "refund_not_sent", 0 and 0                              (U4, split)
 another payment: "refund_not_sent"                               (damaged old file)
 ```
 
-The order of two decisions has a test now. Mutations of the new lines: 31; two survive and change nothing that is sent.
+The order of two decisions has a test now. Mutations of the new lines: 25; two survive and change nothing that is sent.
 
-**The main risk of U4.** The third review of v1.14.0 removed a rule by time because it paid 1000 for 500. The new one also needs SumUp's own total and complete rows. It is wrong only if SumUp says `refunded_amount` 0 and shows no refund ten minutes after it made one. That is not proven against the real SumUp: step 3 of `docs/sandbox-test-plan.md` shows it, and should run before this is published. Two older tests that pinned "never by time" were changed.
+**U4: why it stays, and the idea for later.** A rule was built and taken out again before release (it is in commit `5a551be`, `neverMade`): ten minutes after the first request, a new refund goes out when SumUp clearly shows that nothing went back, i.e. every row could be read, nothing is pending or incomplete, `refunded_amount` is there and all of it is explained. Nobody has proven that the real `refunded_amount` is right after a refund. A wrong refusal costs a visit to SumUp's app, a wrong refund costs money. The rule may come in a later version only after step 3b of `docs/sandbox-test-plan.md` has shown it, with the stop rule written there.
+
+What helps on v0.45.1 until then:
+
+- the first refund was made: refund the rest in SumUp's app or dashboard;
+- it was not made: refund the whole payment on the till, or a part in SumUp's app or in cash, after a look at SumUp.
 
 ## Risks for the reviewer
 
 1. **Till v0.45.1 cannot free such a payment** after "Mark as handled" (README has the way out). Before, another amount went out, which was right when it was meant as a second refund.
-2. **If the real SumUp leaves `refunded_amount` out of the history**, "not refunded" never frees a payment. The documentation names the field; the sandbox check of 2026-11-17 did not record it. Step 3 of `docs/sandbox-test-plan.md` shows it.
+2. **If the real SumUp leaves `refunded_amount` out of the history**, "not refunded" never frees a payment; if it stays 0 after a refund was made, "not refunded" pays twice after two minutes. The documentation names the field; the sandbox check of 2026-11-17 did not record it. Step 3 of `docs/sandbox-test-plan.md` shows it.
 3. A refund made in SumUp's dashboard and not booked blocks after "not refunded", as the contract says.
-4. An open older refund that SumUp does not show, with no decision, frees the payment after ten minutes only with a clear answer (U4).
+4. An open older refund that SumUp does not show, with no decision, still blocks (U4, unchanged).
 5. The old rule in the tests "another amount is another refund" is gone: five older tests were changed.
 
 ## Tests
