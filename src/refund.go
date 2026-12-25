@@ -82,6 +82,7 @@ type refundRecord struct {
 	Amount int64 `json:"amount,omitempty"`
 	At     int64 `json:"at,omitempty"`
 	Ev     int64 `json:"ev,omitempty"`
+	Said   bool  `json:"said,omitempty"` // as in legRecord
 }
 
 // legRecord is one leg of a per-leg refund; State "" = not sent.
@@ -91,6 +92,8 @@ type legRecord struct {
 	State  string `json:"state,omitempty"`
 	At     int64  `json:"at,omitempty"` // as in refundRecord
 	Ev     int64  `json:"ev,omitempty"`
+	// Said: done because a manager said so. SumUp did not: it explains no money there.
+	Said bool `json:"said,omitempty"`
 }
 
 // started: money of this refund moved or may have moved.

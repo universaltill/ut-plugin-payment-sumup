@@ -195,13 +195,14 @@ takes no other refund, cash neither.
    Do this only when repeating did not help: a refund marked as handled cannot be
    repeated, and the till does not record that the money went back.
 4. The money did not go back: refund it in cash. A card refund of a part stays
-   blocked on this sale; one of the whole payment may still work.
+   blocked on this sale; one of the whole payment may still work. Refund the whole
+   payment on the first card before you refund another card.
    The money did go back: do not pay again. Every other card refund of this sale is
    refused with `refund_not_sent`; make it in SumUp's own app or dashboard.
 
-**Do not refund in SumUp's own app instead.** The plugin does not record that refund
-and the till does not know it. SumUp then refuses a refund of the whole
-payment, and an open part refund stays blocked, so on the till only cash is left.
+**Do not refund in SumUp's own app while the refund can still be repeated on the till.**
+Only when this plugin keeps refusing (table above), refund there and write it down: the
+till does not know that refund.
 
 **Do not go back to an older plugin version while a refund is open.** v1.13.0 and older
 do not read the new record and could send the refund a second time.

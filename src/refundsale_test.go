@@ -250,3 +250,48 @@ func TestOfTwoDecisionsTheCarefulOneCounts(t *testing.T) {
 		}
 	}
 }
+
+// U5: a manager's "refunded" is no money that SumUp shows. e1 was never made and is
+// closed as refunded; e2 was made and is closed as not refunded.
+func TestAManagersRefundedExplainsNoMoney(t *testing.T) {
+	bothShapes(t, func(w *till) {
+		w.lose(false, "sale-1")
+		ask := func(id string, amount int64, closed ...closedRefund) string {
+			p := w.payload(id, amount)
+			p.ClosedRefunds = closed
+			_, r := refundSale(w.s, testMerchant, w.kv, w.links, p)
+			return r
+		}
+		said := closedRefund{RefundID: "e1", Decision: "refunded"}
+		w.s.now += 300
+		w.s.lose, w.s.loseUnsent = 1, false
+		if r := ask("e2", 500, said); r != declineRefundUnknown || w.s.back("txn-1") != 500 {
+			t.Fatalf("setup: %q, %d", r, w.s.back("txn-1"))
+		}
+		w.s.now += 300
+		if r := ask("e3", 100, said, closedRefund{RefundID: "e2", Decision: "not_refunded"}); r != declineRefundNotSent || w.s.back("txn-1") != 500 {
+			t.Errorf("legs=%v: %q, %d paid", w.legs, r, w.s.back("txn-1"))
+		}
+	})
+}
+
+// One that SumUp showed before the manager said so does explain its money.
+func TestARefundSumUpShowedExplainsItsMoney(t *testing.T) {
+	bothShapes(t, func(w *till) {
+		w.lose(true, "sale-1")
+		w.s.now += 300
+		if r := w.after("e2", 300, "", nil); r != declineRefundNotSent || w.state("e1") != refundFound {
+			t.Fatalf("setup: %q", r)
+		}
+		w.s.lose, w.s.loseUnsent = 1, true
+		if r := w.after("e3", 300, "refunded", nil); r != declineRefundUnknown {
+			t.Fatalf("setup: %q", r)
+		}
+		w.s.now += 300
+		p := w.payload("e4", 100)
+		p.ClosedRefunds = []closedRefund{{RefundID: "e1", Decision: "refunded"}, {RefundID: "e3", Decision: "not_refunded"}}
+		if _, r := refundSale(w.s, testMerchant, w.kv, w.links, p); r != "" || w.s.back("txn-1") != 600 {
+			t.Errorf("legs=%v: %q, %d paid", w.legs, r, w.s.back("txn-1"))
+		}
+	})
+}

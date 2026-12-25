@@ -1,6 +1,6 @@
 # Review record: no refund beside an older one that was made (v1.14.3)
 
-**Independent review: approved at `11f4aa4` with findings U1 to U4 (below). U1 to U3 are closed in this PR, U4 is left as it was on purpose; those changes are not reviewed yet.** Findings H1 and M1 of the review of ut-docs PR 8818. Contract: ut-docs `reference/payment-provider-contract.md` at `39506191c`. Tested only against the in-repo fakes; no SumUp account was used.
+**Independent review: approved at `11f4aa4` with findings U1 to U4 (below). U1 to U3 are closed in this PR, U4 is left as it was on purpose; approved at `6502c744c` with U5 and U6 (below), which are closed after it and not reviewed yet.** Findings H1 and M1 of the review of ut-docs PR 8818. Contract: ut-docs `reference/payment-provider-contract.md` at `39506191c`. Tested only against the in-repo fakes; no SumUp account was used.
 
 ## The fault
 
@@ -47,6 +47,10 @@ another payment: "refund_not_sent"                               (damaged old fi
 ```
 
 The order of two decisions has a test now. Mutations of the new lines: 25; two survive and change nothing that is sent.
+
+**U5** (as Dojo's D3): a first refund that was never made but closed as *Refunded*, a second one made and closed as *Not refunded*, no booked amount from the till: the third went out. A refund that is done only by a manager's word (`said` in its record) explains no money at SumUp any more. The rule is not "has a SumUp refund id": SumUp's answer to a refund carries none, so our own confirmed refunds would then block every later one. Red: `legs=false: "", 600 paid`.
+
+**U6:** the README said both "refund in SumUp's app" and "do not". It now says when.
 
 **U4: why it stays, and the idea for later.** A rule was built and taken out again before release (it is in commit `5a551be`, `neverMade`): ten minutes after the first request, a new refund goes out when SumUp clearly shows that nothing went back, i.e. every row could be read, nothing is pending or incomplete, `refunded_amount` is there and all of it is explained. Nobody has proven that the real `refunded_amount` is right after a refund. A wrong refusal costs a visit to SumUp's app, a wrong refund costs money. The rule may come in a later version only after step 3b of `docs/sandbox-test-plan.md` has shown it, with the stop rule written there.
 

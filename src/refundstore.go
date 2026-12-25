@@ -164,7 +164,7 @@ func (p *part) get() legRecord {
 		return p.rec.Legs[p.leg]
 	}
 	r := p.rec
-	return legRecord{Ref: r.Ref, Amount: r.Amount, State: r.State, At: r.At, Ev: r.Ev}
+	return legRecord{Ref: r.Ref, Amount: r.Amount, State: r.State, At: r.At, Ev: r.Ev, Said: r.Said}
 }
 
 func (p *part) set(l legRecord) {
@@ -172,7 +172,7 @@ func (p *part) set(l legRecord) {
 		p.rec.Legs[p.leg] = l
 		return
 	}
-	p.rec.Amount, p.rec.State, p.rec.At, p.rec.Ev = l.Amount, l.State, l.At, l.Ev
+	p.rec.Amount, p.rec.State, p.rec.At, p.rec.Ev, p.rec.Said = l.Amount, l.State, l.At, l.Ev, l.Said
 }
 
 // on returns every refund on the payment ref except refund id's own.

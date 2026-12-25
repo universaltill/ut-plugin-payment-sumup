@@ -96,7 +96,9 @@ func (st refundStore) onItsWay(q part, now, wait int64) bool {
 }
 
 // explained: all the money that SumUp shows as given back is booked on the till
-// or belongs to a refund other than id that this till has made. Money that is
+// or belongs to a refund other than id that SumUp confirmed to this till (by its
+// answer, which carries no refund id, or by an event), not one that is done only
+// because a manager said so. Money that is
 // not explained counts as refund id's, whatever its amount.
 func (st refundStore) explained(tx txView, ref, id string, booked int64) bool {
 	parts, err := st.on(ref, id)
@@ -105,7 +107,7 @@ func (st refundStore) explained(tx txView, ref, id string, booked int64) bool {
 	}
 	ours := int64(0)
 	for _, p := range parts {
-		if l := p.get(); l.State == refundDone || l.State == refundTaken {
+		if l := p.get(); (l.State == refundDone || l.State == refundTaken) && !l.Said {
 			ours += l.Amount
 		}
 	}

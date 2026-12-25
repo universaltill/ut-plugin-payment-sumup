@@ -40,7 +40,7 @@ func (st refundStore) settleOthers(api sumupAPI, merchantCode string, p eventPay
 			continue
 		}
 		if decided[p.rec.ID] == "refunded" { // the till has booked it
-			if st.update(p, func(l *legRecord) { l.State = refundDone }) != nil {
+			if st.update(p, func(l *legRecord) { l.State, l.Said = refundDone, l.Ev == 0 }) != nil {
 				return nil, true
 			}
 			continue
