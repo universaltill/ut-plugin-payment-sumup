@@ -32,7 +32,10 @@ func inferred(kv kvStore, rec attemptEntry, e attemptEntry) bool {
 		logf("sumup: %d earlier tries of this payment have no proof; no new one starts", len(rec.Unproven))
 		return false
 	}
-	e.Unproven = append(slices.Clone(rec.Unproven), rec.Ref)
+	e.Unproven = slices.Clone(rec.Unproven)
+	if !slices.Contains(e.Unproven, rec.Ref) { // Go sends the same id again
+		e.Unproven = append(e.Unproven, rec.Ref)
+	}
 	return putAttempt(kv, e) == nil
 }
 

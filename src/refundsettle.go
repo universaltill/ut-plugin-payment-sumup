@@ -202,10 +202,15 @@ func (st refundStore) voidBeside(ref, id string) {
 // sendOnce sends one refund of this till: SumUp answers, the record is stored
 // and read back, no other refund of the payment started meanwhile. mark stores
 // the state of this refund; "" = nothing was sent.
-func (st refundStore) sendOnce(api sumupAPI, merchantCode, id, ref string, amount int64, beside map[string]bool, mark func(state string) error, unchanged func() bool) (done, tooLarge bool, reason string) {
+func (st refundStore) sendOnce(api sumupAPI, merchantCode, id, ref string, amount int64, beside map[string]bool, mark func(state string) error, unchanged func() bool, now int64) (done, tooLarge bool, reason string) {
 	if !sumupAnswers(api, transactionPath(merchantCode, ref)) {
 		return false, false, declineRefundNotSent
 	}
+	release, held := st.claim(id, now) // refundclaim.go: before the re-read
+	if held != "" {
+		return false, false, held
+	}
+	defer release()
 	if !unchanged() { // the same refund id ran meanwhile (review of PR 36): never a second request
 		return false, false, declineRefundUnknown
 	}
