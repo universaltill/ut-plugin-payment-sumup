@@ -92,6 +92,7 @@ devplugins till of v0.45.1 or later. Open the virtual reader on
 |---|---|
 | 3: the amount is wrong by 100 | **Stop: refunds are live in every shop.** Tell the lead at once |
 | 3: 404 or another 4xx for a correct refund | Set `sumup_refund_legacy_api` = `true` for shops that refund, and fix the call |
+| 3: the PAYMENT row still says `refunded_amount` 0 and there is no REFUND row for this code | **Stop.** Ten minutes after a lost refund the plugin takes that for "not made" and a new refund goes out: remove `neverMade` |
 | 3: neither an event nor a REFUND row for this code | A lost part refund can never be settled by the plugin; look for another place |
 | 4: the same id twice, or one row for both | Change how `src/refundproof.go` tells refunds apart |
 | 5: 201 | **Stop.** Remove every second sending of a full refund |

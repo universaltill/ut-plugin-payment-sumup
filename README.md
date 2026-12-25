@@ -141,12 +141,16 @@ was a row of its own).
   went through. A refund of the whole payment is sent again, because SumUp refuses
   more than what is left. A part refund is **never** sent again, however long ago
   it was: SumUp not showing it proves nothing. It stays `refund_outcome_unknown`.
-- A new refund on the same payment while the first one is not settled:
-  - SumUp shows the first one, **same amount**: nothing is sent, `refund_not_sent`.
-    The new one is probably meant as the first one, and sending it could pay twice.
-  - SumUp shows the first one, another amount: the new one is sent.
-  - SumUp shows nothing, or a pending refund: nothing is sent, `refund_not_sent`.
-    Only a refund of the whole payment may still be tried when nothing is pending.
+- A new refund on the same payment, or on another card of the same sale (v1.14.3),
+  while the first one is not settled:
+  - SumUp shows the first one, or a pending refund: nothing is sent, whatever the
+    amount (`refund_not_sent`).
+  - SumUp clearly shows that nothing went back: from ten minutes after the first
+    request the new one is sent, any amount, also without a manager's decision
+    (v1.14.3; before, only a refund of the whole payment went out). "Clearly" means
+    that the payment and all of its history could be read, that nothing is pending or
+    incomplete, and that SumUp says the refunded total. When the total is missing or
+    null, nothing is sent, and the plugin's log says so.
 
   After `refund_not_sent` the sale stays usable and cash is possible, but **look at
   SumUp before you pay cash**: the first refund may have gone through.
@@ -175,7 +179,7 @@ that it counted it. The way out:
 
 | Till | How |
 |---|---|
-| v0.45.1 and older | Not after "Mark as handled": these tills send neither the decision nor what they booked. Refund the rest in SumUp's own app or dashboard. |
+| v0.45.1 and older | Not after "Mark as handled": these tills send neither the decision nor what they booked. Refund the rest in SumUp's own app or dashboard. This also holds for a first refund that was already settled as "made" by v1.14.2: before the update another amount still went out, now nothing does. If the first refund was **not** made, wait ten minutes and refund again on the till. |
 | a till that sends `closed_refunds` (universal-till PR 3139 and its follow-up, in no release on 2026-12-25) | The manager chooses *Refunded* for the first one. |
 | a till that sends `refunded_amount` (same) | Also without a decision, once everything SumUp shows is booked. |
 
@@ -192,10 +196,10 @@ takes no other refund, cash neither.
    Payments needing attention. A manager chooses "Mark as handled" (PIN).
    Do this only when repeating did not help: a refund marked as handled cannot be
    repeated, and the till does not record that the money went back.
-4. The money did not go back: refund it in cash. A card refund of a part stays
-   blocked on this payment; one of the whole payment may still work.
-   The money did go back: do not pay again. A card refund of the same amount is
-   refused with `refund_not_sent`.
+4. The money did not go back: make the refund again on the till, ten minutes after the
+   first one. If it is still refused, SumUp does not say enough: refund it in cash.
+   The money did go back: do not pay again. Every other card refund of this sale is
+   refused with `refund_not_sent`; make it in SumUp's own app or dashboard.
 
 **Do not refund in SumUp's own app instead.** The plugin does not record that refund
 and the till does not know it. SumUp then refuses a refund of the whole

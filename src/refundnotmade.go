@@ -62,7 +62,7 @@ func (st refundStore) notMade(api sumupAPI, merchantCode string, p eventPayload,
 			if l.Ref != ref || l.State != refundSending && l.State != refundFound {
 				continue
 			}
-			if l.At != 0 && max(l.At-p.Now, p.Now-l.At) < refundEventAfter {
+			if st.onItsWay(q, p.Now, refundEventAfter) {
 				return false // just sent: SumUp may show it a little later
 			}
 			if l.State == refundFound && tx.back < l.Amount {
@@ -79,6 +79,35 @@ func (st refundStore) notMade(api sumupAPI, merchantCode string, p eventPayload,
 		}
 	}
 	return true
+}
+
+// openWait: without a manager's decision an open refund that SumUp clearly does
+// not show blocks this long (seconds; as in the Stripe plugin).
+const openWait = 600
+
+// onItsWay: the part was sent less than wait seconds ago, so SumUp may show it
+// later. A time in the future (the till's clock was ahead then) becomes now: it
+// blocks for one wait, not until the clock gets there. No time (a record from
+// before v1.14.0): long ago.
+func (st refundStore) onItsWay(q part, now, wait int64) bool {
+	l := q.get()
+	if l.At > now {
+		logf("sumup: an open refund has a time in the future; it counts from now")
+		_ = st.update(q, func(l *legRecord) { l.At = now })
+		return true
+	}
+	return now-l.At < wait
+}
+
+// neverMade: SumUp clearly shows, openWait after the request, that the open part
+// q was not made: the payment could be read with all of its rows, nothing is
+// pending or incomplete, SumUp says the refunded total, and none of it is
+// unexplained. "Not shown" alone proves nothing.
+func (st refundStore) neverMade(tx txView, q part, ref string, booked, now int64) bool {
+	if tx.ok && !tx.backKnown {
+		logf("sumup: SumUp does not say how much of %s was given back; an open refund there cannot be ruled out", maskRef(ref))
+	}
+	return tx.ok && !tx.unclear && tx.backKnown && st.explained(tx, ref, q.rec.ID, booked) && !st.onItsWay(q, now, openWait)
 }
 
 // explained: all the money that SumUp shows as given back is booked on the till

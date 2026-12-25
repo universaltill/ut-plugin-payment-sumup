@@ -13,7 +13,10 @@ package main
 // SumUp shows (refunded_amount). Until then no other refund is sent beside it,
 // whatever the amount. "Not refunded" is checked before this: refundnotmade.go.
 
-import "slices"
+import (
+	"slices"
+	"strings"
+)
 
 // settleOthers settles the other open refunds on ref. blocked: one stays in
 // doubt. whole: this refund gives back all that the payment took (txView.takes). It may be
@@ -22,9 +25,11 @@ import "slices"
 // (developer.sumup.com/api/transactions/refund, `amount`, read 2026-12-24). It
 // does not say how a pending refund counts, so one that is not final or not clear blocks.
 //
-// Time never ends an open part refund: SumUp may not show it (refundproof.go).
+// Time alone never ends an open part refund: SumUp may not show it
+// (refundproof.go). Its answer has to show clearly that nothing went back
+// (neverMade, refundnotmade.go).
 func (st refundStore) settleOthers(api sumupAPI, merchantCode string, p eventPayload, ref string, amount int64, whole bool) (beside map[string]bool, blocked bool) {
-	id, booked, decided := p.EventID, bookedOn(p, ref), decisions(p.ClosedRefunds)
+	id, now, booked, decided := p.EventID, p.Now, bookedOn(p, ref), decisions(p.ClosedRefunds)
 	parts, err := st.on(ref, id)
 	if err != nil {
 		return nil, true
@@ -78,6 +83,8 @@ func (st refundStore) settleOthers(api sumupAPI, merchantCode string, p eventPay
 				beside = map[string]bool{}
 			}
 			beside[p.rec.ID] = true
+		case st.neverMade(tx, p, ref, booked, now):
+			err = st.update(p, func(l *legRecord) { l.State = refundVoid })
 		default:
 			blocked = true
 		}
@@ -86,6 +93,27 @@ func (st refundStore) settleOthers(api sumupAPI, merchantCode string, p eventPay
 		}
 	}
 	return beside, blocked || st.foundUntold(id, ref)
+}
+
+// settleSaleRefunds settles the open refunds of the same sale on payments that
+// this refund does not touch (refs are its own). false: one was made or cannot be
+// ruled out. SumUp is asked only when there is an open one.
+func (st refundStore) settleSaleRefunds(api sumupAPI, merchantCode string, p eventPayload, refs []string) bool {
+	others, err := st.saleRefs(p.OriginalSaleID, p.EventID)
+	if err != nil {
+		return false
+	}
+	slices.Sort(others)
+	for _, ref := range slices.Compact(others) {
+		if slices.Contains(refs, ref) || strings.HasPrefix(ref, demoRefPrefix) {
+			continue
+		}
+		if _, blocked := st.settleOthers(api, merchantCode, p, ref, 0, false); blocked {
+			logf("sumup: an earlier refund of this sale on %s is not settled on the till; nothing more is sent", maskRef(ref))
+			return false
+		}
+	}
+	return true
 }
 
 // decisions: what a manager decided, per refund id. Of two decisions about one

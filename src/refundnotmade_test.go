@@ -303,8 +303,12 @@ func TestNotRefundedOddCases(t *testing.T) {
 		w.s.now += 300
 		w.refund("e1", 500)
 		w.s.now -= 300
-		if r := w.after("e2", 300, "not_refunded", nil); r != "" {
+		if r := w.after("e2", 300, "not_refunded", nil); r != declineRefundNotSent {
 			t.Errorf("legs=%v clock: %q", w.legs, r)
+		}
+		w.s.now += 120
+		if r := w.after("e2", 300, "not_refunded", nil); r != "" {
+			t.Errorf("legs=%v clock, two minutes later: %q", w.legs, r)
 		}
 	})
 	bothShapes(t, func(w *till) { // the history says less than the refunds it lists
