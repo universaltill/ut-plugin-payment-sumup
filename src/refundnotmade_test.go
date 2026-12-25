@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"strings"
 	"testing"
 )
@@ -265,4 +266,93 @@ func TestADemoRefundIsNotStoppedByAClosedOne(t *testing.T) {
 	if _, r := refundSale(nil, "", w.kv, w.links, p); r == "" {
 		t.Error("a real one without a key was approved")
 	}
+}
+
+func TestNotRefundedOddCases(t *testing.T) {
+	bothShapes(t, func(w *till) { // pending, though the till has booked as much
+		w.s.lose, w.s.pending = 1, true
+		w.refund("e1", 500)
+		w.s.now += 300
+		for _, d := range []string{"not_refunded", ""} {
+			if r := w.after("e2", 300, d, minorPtr(500)); r != declineRefundNotSent {
+				t.Errorf("legs=%v pending %q: %q", w.legs, d, r)
+			}
+		}
+	})
+	bothShapes(t, func(w *till) { // found before, and a pending one beside it now
+		w.s.lose = 1
+		w.refund("e1", 500)
+		w.s.now += 300
+		w.after("e2", 300, "", nil)
+		w.s.refunds["txn-1"] = append(w.s.refunds["txn-1"], shopRefund{100, w.s.now, "REFUND_PENDING"})
+		if r := w.after("e2", 300, "", minorPtr(600)); r != declineRefundNotSent {
+			t.Errorf("legs=%v found and pending: %q", w.legs, r)
+		}
+	})
+	bothShapes(t, func(w *till) { // the same, seen for the first time
+		w.s.lose = 1
+		w.refund("e1", 500)
+		w.s.now += 300
+		w.s.refunds["txn-1"] = append(w.s.refunds["txn-1"], shopRefund{100, w.s.now, "REFUND_PENDING"})
+		if r := w.after("e2", 300, "", minorPtr(600)); r != declineRefundNotSent {
+			t.Errorf("legs=%v made and pending: %q", w.legs, r)
+		}
+	})
+	bothShapes(t, func(w *till) { // the till's clock was five minutes ahead, and is right now
+		w.s.lose, w.s.loseUnsent = 1, true
+		w.s.now += 300
+		w.refund("e1", 500)
+		w.s.now -= 300
+		if r := w.after("e2", 300, "not_refunded", nil); r != "" {
+			t.Errorf("legs=%v clock: %q", w.legs, r)
+		}
+	})
+	bothShapes(t, func(w *till) { // the history says less than the refunds it lists
+		w.s.lose, w.s.refunded = 1, "0"
+		w.refund("e1", 500)
+		w.s.now += 300
+		if r := w.after("e2", 300, "not_refunded", nil); r != declineRefundNotSent {
+			t.Errorf("legs=%v total 0 beside a refund: %q", w.legs, r)
+		}
+	})
+	bothShapes(t, func(w *till) { // v1.14.0 recorded the money of e0 under another id
+		st := refundsOf(w.kv, w.links)
+		st.save(refundRecord{ID: "e0", Ref: "txn-1", State: refundTaken, Amount: 500, At: sentUnix - day, Ev: 100})
+		w.s.refunds["txn-1"] = []shopRefund{{500, sentUnix - day, "REFUNDED"}}
+		if r := w.after("e2", 300, "not_refunded", nil); r != "" {
+			t.Errorf("legs=%v taken: %q", w.legs, r)
+		}
+	})
+	w := newTill(t, newShop()) // only about itself
+	w.s.refunds["txn-1"] = []shopRefund{{100, sentUnix - day, "REFUNDED"}}
+	if r := w.after("e1", 300, "not_refunded", nil); r != "" {
+		t.Errorf("about itself: %q", r)
+	}
+	p := w.payload("reversal:a", 300) // a reversal compares nothing
+	p.Reversal, p.OriginalPayments[0].RefundedAmount = true, minorPtr(400)
+	if bookedOn(p, "txn-1") != -1 {
+		t.Error("refunded_amount was read for a reversal")
+	}
+}
+
+// The record of the closed refund cannot be ended: nothing is sent.
+type noVoid struct{ *fakeBlobs }
+
+func (b noVoid) put(name string, v []byte) error {
+	if strings.Contains(string(v), `"void"`) {
+		return errors.New("storage full")
+	}
+	return b.fakeBlobs.put(name, v)
+}
+
+func TestNotRefundedIsNotSentWhenItsEndCannotBeSaved(t *testing.T) {
+	bothShapes(t, func(w *till) {
+		w.s.lose, w.s.loseUnsent = 1, true
+		w.refund("e1", 500)
+		w.s.now += 300
+		w.links.blobs = noVoid{w.links.blobs.(*fakeBlobs)}
+		if r := w.after("e2", 500, "not_refunded", nil); r != declineRefundNotSent || w.s.posts != 1 {
+			t.Errorf("legs=%v: %q", w.legs, r)
+		}
+	})
 }

@@ -153,18 +153,31 @@ was a row of its own).
 
 **"Refunded" is only said for the refund that was made.** The plugin never reports an
 older refund as the success of a new one (v1.14.0 did). The older one is settled by
-repeating it, or by the manager's decision. After that a second refund of the same
-amount is a real one and is sent.
+repeating it, by the manager's decision, or once the till has booked everything SumUp
+shows (`refunded_amount`). Until then **no** other refund of that payment is sent,
+whatever its amount (v1.14.3; before, another amount was sent beside it). After that a
+second refund is a real one and is sent.
 
 **The manager's decision** (`closed_refunds`, from a till with universal-till PR 3139;
 older tills do not send it). It comes with the next refund of the sale and counts
 only for the refund it names:
 
 - *Refunded*: that refund is done. The new one is sent.
-- *Not refunded*: that refund is closed and the new one is sent, unless SumUp
-  cannot be read completely, shows the first one made or pending, or shows any
-  refund of that amount that the till has not booked, at any time. Then nothing
-  is sent: SumUp's record counts more than the choice.
+- *Not refunded*: the plugin asks SumUp, on every refund that carries the decision.
+  The new one is sent only when SumUp shows that the first one was not made. Nothing
+  is sent, whatever the new amount, when SumUp cannot be read completely or leaves out
+  the refunded total, shows a pending refund, shows any money given back that the till
+  has not booked, or when the first request is less than two minutes old. SumUp's
+  record counts more than the choice.
+
+**A payment stays blocked** while SumUp shows the first refund and the till has not said
+that it counted it. The way out:
+
+| Till | How |
+|---|---|
+| v0.45.1 and older | Not after "Mark as handled": these tills send neither the decision nor what they booked. Refund the rest in SumUp's own app or dashboard. |
+| a till that sends `closed_refunds` (universal-till PR 3139 and its follow-up, in no release on 2026-12-25) | The manager chooses *Refunded* for the first one. |
+| a till that sends `refunded_amount` (same) | Also without a decision, once everything SumUp shows is booked. |
 
 **Repeating a refund at once.** If the same refund is still running in another
 call, the repeat sends nothing and answers "outcome unknown". After two minutes
