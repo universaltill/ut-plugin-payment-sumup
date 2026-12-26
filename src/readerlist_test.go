@@ -132,3 +132,55 @@ func TestFindReadersAnswerFitsTheTillsLimit(t *testing.T) {
 		t.Fatalf("%d bytes", len(out))
 	}
 }
+
+const twoPaired = `{"items":[{"id":"rdr_A","name":"A","status":"paired"},{"id":"rdr_B","name":"B","status":"paired"}]}`
+
+// statusBAPI answers for rdr_B's state with the given HTTP code.
+type statusBAPI struct {
+	listAPI
+	codeB int
+}
+
+func (s statusBAPI) call(method, path string, body []byte) ([]byte, int, bool) {
+	if strings.HasSuffix(path, "/rdr_B/status") && s.codeB != 200 {
+		return []byte(`{}`), s.codeB, true
+	}
+	return s.listAPI.call(method, path, body)
+}
+
+// A test shop's till adds "the only reader that is on" by itself, from
+// `state`. With one reader unknown nobody knows which is the only one, so no
+// row may claim it. `status` keeps what is known, for the manager.
+func TestAPartlyKnownListNamesNoOnlyReader(t *testing.T) {
+	for name, c := range map[string]struct {
+		codeB int
+		step  time.Duration
+	}{"slow line": {200, 800 * time.Millisecond}, "one state fails": {500, 0}} {
+		n := 0
+		now := time.Unix(1_800_000_000, 0)
+		clock := func() time.Time { now = now.Add(c.step); return now }
+		out := readersListAnswer(statusBAPI{listAPI{body: twoPaired, status: 200, code: fMerchant, calls: &n}, c.codeB}, clock)
+		var a listAnswer
+		if err := json.Unmarshal(out, &a); err != nil || len(a.Readers) != 2 {
+			t.Fatalf("%s: %s", name, out)
+		}
+		for _, r := range a.Readers {
+			if r.State != "unknown" {
+				t.Errorf("%s: %s is %q in a partly known list", name, r.ID, r.State)
+			}
+		}
+		if a.Readers[0].Status != "online" || a.Readers[1].Status != "" {
+			t.Errorf("%s: status %+v", name, a.Readers)
+		}
+	}
+	a := askList(t, "k", listAPI{body: twoPaired, status: 200, code: fMerchant})
+	if a.Readers[0].State != "ready" || a.Readers[1].State != "ready" {
+		t.Errorf("fully known: %+v", a.Readers)
+	}
+}
+
+func TestFindReadersTakesNullAsNone(t *testing.T) {
+	if a := askList(t, "k", listAPI{body: `{"items":null}`, status: 200, code: fMerchant}); a.Error != "" || len(a.Readers) != 0 {
+		t.Fatalf("%+v", a)
+	}
+}

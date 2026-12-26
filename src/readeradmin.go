@@ -154,13 +154,14 @@ func allReaders(api sumupAPI) ([]pairedReader, string) {
 		return nil, reason
 	}
 	var out struct {
-		Items []rawReader `json:"items"`
+		Items json.RawMessage `json:"items"`
 	}
-	if json.Unmarshal(b, &out) != nil || out.Items == nil {
+	var items []rawReader // null = none; a missing field is not an answer
+	if json.Unmarshal(b, &out) != nil || out.Items == nil || json.Unmarshal(out.Items, &items) != nil {
 		return nil, "request_failed"
 	}
 	rows := []pairedReader{}
-	for _, it := range out.Items {
+	for _, it := range items {
 		if p, ok := toPaired(it); ok {
 			rows = append(rows, p)
 		}
@@ -376,6 +377,11 @@ func listAnswerJSON(rows []listedReader, reason string) []byte {
 // status call starts once listBudget has passed since the hook began: the
 // remaining readers are offered as "unknown" instead.
 //
+// A test shop's till adds the only ready or busy reader by itself (core
+// internal/cardreaders/autoadd.go). When one state is not known, that could be
+// the wrong machine, so then every `state` is "unknown"; `status` keeps what is
+// known.
+//
 // It offers one reader more than the till reads, so the till knows that the
 // list is cut.
 func readersListAnswer(api sumupAPI, now func() time.Time) []byte {
@@ -383,7 +389,7 @@ func readersListAnswer(api sumupAPI, now func() time.Time) []byte {
 	rows := []listedReader{}
 	paired, reason := allReaders(api)
 	if reason == "" {
-		code := merchantOf(api)
+		code, known := merchantOf(api), true
 		for _, r := range paired {
 			if r.Status != "paired" {
 				continue
@@ -395,7 +401,13 @@ func readersListAnswer(api sumupAPI, now func() time.Time) []byte {
 			if now().Sub(start) < listBudget {
 				state = oneReaderState(api, code, r.ID).State
 			}
+			known = known && state != "unknown"
 			rows = append(rows, listedReader{ReaderID: r.ID, Label: r.Name, State: state, Status: onlineWord(state)})
+		}
+		for i := range rows {
+			if !known {
+				rows[i].State = "unknown"
+			}
 		}
 	}
 	return listAnswerJSON(rows, reason)
