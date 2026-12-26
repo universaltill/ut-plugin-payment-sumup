@@ -134,7 +134,17 @@ func needMerchant(api sumupAPI) (string, string) {
 	return code, ""
 }
 
+// listReaders is at most maxStateReaders readers in any pairing state (the
+// setup card).
 func listReaders(api sumupAPI) ([]pairedReader, string) {
+	rows, reason := allReaders(api)
+	if len(rows) > maxStateReaders {
+		rows = rows[:maxStateReaders]
+	}
+	return rows, reason
+}
+
+func allReaders(api sumupAPI) ([]pairedReader, string) {
 	code, reason := needMerchant(api)
 	if reason != "" {
 		return nil, reason
@@ -144,18 +154,16 @@ func listReaders(api sumupAPI) ([]pairedReader, string) {
 		return nil, reason
 	}
 	var out struct {
-		Items []rawReader `json:"items"`
+		Items json.RawMessage `json:"items"`
 	}
-	if json.Unmarshal(b, &out) != nil {
+	var items []rawReader // null = none; a missing field is not an answer
+	if json.Unmarshal(b, &out) != nil || out.Items == nil || json.Unmarshal(out.Items, &items) != nil {
 		return nil, "request_failed"
 	}
 	rows := []pairedReader{}
-	for _, it := range out.Items {
+	for _, it := range items {
 		if p, ok := toPaired(it); ok {
 			rows = append(rows, p)
-		}
-		if len(rows) >= maxStateReaders {
-			break
 		}
 	}
 	return rows, ""
@@ -320,6 +328,44 @@ type listedReader struct {
 	ReaderID string `json:"reader_id"`
 	Label    string `json:"label"`
 	State    string `json:"state"`
+	Status   string `json:"status,omitempty"` // online | offline, for the till's Find readers
+}
+
+// onlineWord is a reader state in the words of the till's Find readers; ""
+// when SumUp did not say.
+func onlineWord(state string) string {
+	switch state {
+	case "ready", "busy":
+		return "online"
+	case "offline":
+		return "offline"
+	}
+	return ""
+}
+
+// listError is why there is no list, in codes the till has its own text for
+// (ut-docs#8943). Without one the till says that the account has no readers.
+func listError(reason string) string {
+	switch reason {
+	case "":
+		return ""
+	case "no_api_key", "no_merchant_code":
+		return "no_secret_key" // the till: no card account is connected yet
+	case "invalid_api_key":
+		return "invalid_secret_key"
+	case "network_error":
+		return "network_error"
+	}
+	return "sumup_error"
+}
+
+func listAnswerJSON(rows []listedReader, reason string) []byte {
+	m := map[string]any{"readers": rows}
+	if e := listError(reason); e != "" {
+		m["error"] = e
+	}
+	b, _ := json.Marshal(m)
+	return b
 }
 
 // readersListAnswer is the readers hook's op "list" (the core Card readers
@@ -330,23 +376,39 @@ type listedReader struct {
 // Calls are sequential (1 list + up to maxStateReaders status calls), so no
 // status call starts once listBudget has passed since the hook began: the
 // remaining readers are offered as "unknown" instead.
+//
+// A test shop's till adds the only ready or busy reader by itself (core
+// internal/cardreaders/autoadd.go). When one state is not known, that could be
+// the wrong machine, so then every `state` is "unknown"; `status` keeps what is
+// known.
+//
+// It offers one reader more than the till reads, so the till knows that the
+// list is cut.
 func readersListAnswer(api sumupAPI, now func() time.Time) []byte {
 	start := now()
 	rows := []listedReader{}
-	paired, reason := listReaders(api)
+	paired, reason := allReaders(api)
 	if reason == "" {
-		code := merchantOf(api)
+		code, known := merchantOf(api), true
 		for _, r := range paired {
 			if r.Status != "paired" {
 				continue
+			}
+			if len(rows) > maxStateReaders {
+				break
 			}
 			state := "unknown"
 			if now().Sub(start) < listBudget {
 				state = oneReaderState(api, code, r.ID).State
 			}
-			rows = append(rows, listedReader{ReaderID: r.ID, Label: r.Name, State: state})
+			known = known && state != "unknown"
+			rows = append(rows, listedReader{ReaderID: r.ID, Label: r.Name, State: state, Status: onlineWord(state)})
+		}
+		for i := range rows {
+			if !known {
+				rows[i].State = "unknown"
+			}
 		}
 	}
-	b, _ := json.Marshal(map[string]any{"readers": rows})
-	return b
+	return listAnswerJSON(rows, reason)
 }

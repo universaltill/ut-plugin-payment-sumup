@@ -371,6 +371,14 @@ is no checkout to ask about), when the reader or the internet is off, for an
 A stop is no proof that nothing was paid. The payment stays on the till's list
 for a manager until SumUp shows how it ended.
 
+## Find readers (v1.14.8)
+
+On the till's Card readers page, Find readers lists the readers that are paired
+with the shop's SumUp account (at most 16) and whether they are online. If
+there is no list, the till says why: no key or merchant code, a refused key, no
+connection, or an error at SumUp. "No readers found" means that SumUp has no
+paired reader. Before v1.14.8 it always said that.
+
 ## Capabilities preview (off by default, UNVERIFIED)
 
 Built and tested only against a fake SumUp made from SumUp's published API
@@ -411,7 +419,7 @@ With it on (v1.14.0):
   final. SumUp documents no way to stop a Go payment: no Cancel, and an
   unfinished one is `outcome_unknown`.
 - **Reader setup card** (pair, rename, unpair, menu lock, each behind the
-  manager PIN) and the readers hook's op `list`. The card is not in the
+  manager PIN). The card is not in the
   released manifest: tills older than 0.43.0 would refuse the whole update.
   `scripts/dev-bundle.sh` builds a debug bundle with it
   (`setup-manifest.json`).

@@ -2,7 +2,7 @@ package main
 
 // Dark gate (v1.13.0). The capabilities ported here (receipt hook
 // payment.sumup.receipt, the on-reader tip screen, the SumUp Go checkout,
-// the reader pairing/settings card and the readers hook's op "list") are
+// the reader pairing/settings card) are
 // proven only against a fake built from SumUp's published docs
 // (sumupfake_test.go), never against real SumUp, so they ship OFF behind one
 // plugin setting, untyped with default "false" (a "bool" type is refused by
@@ -11,10 +11,12 @@ package main
 // value outside its options would show it). Turning it on is a setting write
 // of "true" for that shop, no new release.
 //
+// The readers hook's op "list" (Find readers) is live since v1.14.8
+// (ut-docs#8943).
+//
 // Off means exactly the v1.12.0 behaviour: authorize ignores
 // sumup_tip_percents / sumup_tip_timeout / sumup_reader_kind and the
-// payload's reader_kind (Solo checkout, no tip_rates); the readers hook
-// answers op "list" as v1.12.0 did; the receipt hook answers
+// payload's reader_kind (Solo checkout, no tip_rates); the receipt hook answers
 // {"ok":false,"error":"not_enabled"} with no SumUp call; the setup card
 // answers an empty document (core hides it) with no SumUp call and no
 // storage write.
@@ -45,11 +47,6 @@ func capsOptions(get func(string) string, payloadKind string) capsOpts {
 	}
 	o.tipInvalid = st == tipRatesInvalid
 	return o
-}
-
-// readersListOn: the readers hook serves op "list" only with the preview on.
-func readersListOn(get func(string) string, op string) bool {
-	return op == "list" && capsEnabled(get)
 }
 
 // capHookDark is a capability hook's answer while the preview is off.
