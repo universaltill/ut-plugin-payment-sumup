@@ -97,6 +97,7 @@ type readerCharger struct {
 	requestID    string // the till's authorize event id; "" on an older till
 	amount       int64
 	start        time.Time
+	sent         int64     // when the till sent this Pay (unix seconds); 0 = not known
 	tipRates     []float64 // tip screen on the reader (tips.go); nil = none, as before
 	tipTimeout   int
 	caps         bool          // the capabilities preview is on (readerwait.go)
@@ -206,6 +207,9 @@ func (c *readerCharger) try() readerOutcome {
 			}
 		} else {
 			putAttempt(c.kv, attemptEntry{ID: c.requestID})
+		}
+		if c.stopAsked() { // leftover.go; after the record is closed: a later Cancel finds nothing open
+			return c.proven("cancelled")
 		}
 		if c.elapsed() > retryStartBudget {
 			return refusedReader("previous_attempt_settled")

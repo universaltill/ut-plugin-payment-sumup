@@ -94,7 +94,11 @@ func putCancel(kv kvStore, v string) {
 
 // cancelledAt: did the cashier ask to cancel id, and when (unix seconds).
 func cancelledAt(kv kvStore, id string) (at int64, asked bool) {
-	v := kv.get(cancelKey)
+	return idAt(kv.get(cancelKey), id)
+}
+
+// idAt reads "id@unix"; asked = it names id.
+func idAt(v, id string) (at int64, asked bool) {
 	i := strings.LastIndex(v, "@")
 	if i < 0 || id == "" || v[:i] != id {
 		return 0, false
