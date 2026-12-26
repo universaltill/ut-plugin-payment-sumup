@@ -10,7 +10,9 @@ package main
 
 import (
 	"encoding/json"
+	"hash/fnv"
 	"slices"
+	"strconv"
 )
 
 const (
@@ -36,8 +38,6 @@ type attemptEntry struct {
 	// every later write of the id until SumUp shows each one FAILED, CANCELLED
 	// or paid.
 	Unproven []string `json:"up,omitempty"`
-	// Paid: the payment call answered approved. Only dropOne reads it.
-	Paid bool `json:"paid,omitempty"`
 }
 
 func loadAttempts(kv kvStore) []attemptEntry {
@@ -58,37 +58,63 @@ func findAttempt(kv kvStore, id string) (attemptEntry, bool) {
 	return attemptEntry{}, false
 }
 
-// markPaid notes that id is paid, so that its record may go before an unclear
-// one. A mark that cannot be saved costs only that.
+// paidKey holds the marks of the last maxAttempts approved tries, newest last.
+// A key of its own: rewriting the list of payments at the moment of approval
+// could erase what another payment writes just then. A lost mark only changes
+// which record goes first.
+const paidKey = "paid"
+
+func loadPaid(kv kvStore) []string {
+	var list []string
+	_ = json.Unmarshal([]byte(kv.get(paidKey)), &list)
+	return list
+}
+
+// paidMark is short whatever the ids are, and names one try: the next try of
+// the same payment has another reference.
+func paidMark(e attemptEntry) string {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(e.ID + "\x00" + e.Ref))
+	return strconv.FormatUint(h.Sum64(), 16)
+}
+
 func markPaid(kv kvStore, id string) {
-	if e, found := findAttempt(kv, id); found && !e.Paid {
-		e.Paid = true
-		_ = putAttempt(kv, e)
+	e, found := findAttempt(kv, id)
+	if !found {
+		return
+	}
+	mark, list := paidMark(e), loadPaid(kv)
+	if slices.Contains(list, mark) {
+		return
+	}
+	list = append(list, mark)
+	b, _ := json.Marshal(list[max(0, len(list)-maxAttempts):])
+	if err := kv.put(paidKey, b); err != nil {
+		logf("sumup: could not mark a payment as paid: %v", err)
 	}
 }
 
+// settled: we know how e ended, without a charge or paid.
+func settled(paid []string, e attemptEntry) bool {
+	return e.Ref == "" && len(e.Unproven) == 0 || slices.Contains(paid, paidMark(e))
+}
+
 // dropOne takes one record out of a full list, never the last (it is being
-// written): the oldest one that ended without a charge, else the oldest paid
-// one, else the oldest unclear one. The shop then has to look that payment up
-// at SumUp itself.
-func dropOne(list []attemptEntry) []attemptEntry {
-	drop, best := 0, 3
-	for i, e := range list[:len(list)-1] {
-		rank := 2
-		switch {
-		case e.Paid:
-			rank = 1
-		case e.Ref == "" && len(e.Unproven) == 0:
-			rank = 0
-		}
-		if rank < best {
-			drop, best = i, rank
-		}
-	}
-	if best == 2 {
-		logf("sumup: too many payments with an unknown result; the oldest (%s) is no longer kept: check it in SumUp", maskRef(list[drop].Ref))
+// written): the oldest one whose end is known, else the oldest unclear one. The
+// shop then has to look that payment up at SumUp itself. Closed and paid count
+// the same: the till may have missed the answer to either.
+func dropOne(list []attemptEntry, paid []string) []attemptEntry {
+	drop := slices.IndexFunc(list[:len(list)-1], func(e attemptEntry) bool { return settled(paid, e) })
+	if drop < 0 {
+		drop = 0
+		logf("sumup: too many payments with an unknown result; the oldest (%s) is no longer kept: check it in SumUp", maskRef(list[0].Ref))
 	}
 	return slices.Delete(list, drop, drop+1)
+}
+
+func listSize(list []attemptEntry) int {
+	b, _ := json.Marshal(list)
+	return len(b)
 }
 
 // putAttempt stores e (replacing any entry with its id), newest last, within
@@ -108,14 +134,10 @@ func putAttempt(kv kvStore, e attemptEntry) error {
 		}
 	}
 	list = append(list, e)
-	for len(list) > maxAttempts {
-		list = dropOne(list)
+	for len(list) > maxAttempts || len(list) > 1 && listSize(list) > maxAttemptBytes {
+		list = dropOne(list, loadPaid(kv))
 	}
 	b, _ := json.Marshal(list)
-	for len(b) > maxAttemptBytes && len(list) > 1 {
-		list = dropOne(list)
-		b, _ = json.Marshal(list)
-	}
 	if err := kv.put(attemptsKey, b); err != nil {
 		logf("sumup: could not save the record of a payment (%v)", err)
 		return err

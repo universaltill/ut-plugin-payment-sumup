@@ -341,7 +341,7 @@ cannot, nothing is sent and the till says that the card reader could not start
 ### How long a payment can be looked up (v1.14.7)
 
 The plugin keeps its records of up to 64 payments. When the list is full, a
-payment that ended without a charge goes first, then a paid one. So an unclear
+the oldest payment whose end is known goes first, paid or not. So an unclear
 payment can still be looked up after any number of clear ones (ut-docs#8857;
 before, eight later payments pushed it out).
 
@@ -349,8 +349,8 @@ Only when all 64 are unclear does the oldest one go. The till then answers "the
 provider cannot say yet" for it: it stays on the till's list for a manager, who
 must look it up in SumUp. The plugin's log says when that happens.
 
-Without a record, only a paid SumUp Go payment can still be found, by the
-reference the plugin gave it. For a Solo payment that is not possible: its
+Without a record, only a paid SumUp Go payment can still be found (Go is part of
+the preview below), by the reference the plugin gave it. For a Solo payment that is not possible: its
 reference contains the start time, which the till does not send.
 
 ## Stop after New sale (v1.14.6)

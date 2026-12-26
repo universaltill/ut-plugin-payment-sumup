@@ -44,9 +44,10 @@ func TestStatusStillKnowsAnUnclearPaymentAfterManyPaidOnes(t *testing.T) {
 	}
 }
 
-// Who goes first when the list is full: closed, then paid, then the oldest
-// unclear one. The payment that is being written always stays.
-func TestFullAttemptListDropsSettledPaymentsFirst(t *testing.T) {
+// Who goes first when the list is full: the oldest payment whose end is known,
+// closed or paid, then the oldest unclear one. The payment that is being
+// written always stays.
+func TestFullAttemptListDropsTheOldestSettledPaymentFirst(t *testing.T) {
 	kv := memKV{}
 	put := func(e attemptEntry) {
 		t.Helper()
@@ -57,13 +58,15 @@ func TestFullAttemptListDropsSettledPaymentsFirst(t *testing.T) {
 	has := func(id string) bool { _, found := findAttempt(kv, id); return found }
 
 	put(attemptEntry{ID: "unproven", Unproven: []string{"ut-unproven-1"}}) // no proof how it ended: unclear
-	put(unclear("paid"))
-	markPaid(kv, "paid")
+	put(unclear("paid1"))
+	markPaid(kv, "paid1")
 	put(attemptEntry{ID: "closed"})
-	for i := range maxAttempts - 3 {
+	put(unclear("paid2"))
+	markPaid(kv, "paid2")
+	for i := range maxAttempts - 4 {
 		put(unclear(fmt.Sprintf("u%d", i)))
 	}
-	for i, gone := range []string{"closed", "paid", "unproven", "u0"} {
+	for i, gone := range []string{"paid1", "closed", "paid2", "unproven", "u0"} {
 		if !has(gone) {
 			t.Fatalf("%s went too early", gone)
 		}
@@ -79,17 +82,53 @@ func TestFullAttemptListDropsSettledPaymentsFirst(t *testing.T) {
 	}
 }
 
-// A new try of a payment is not paid because an earlier one was.
-func TestPaidMarkIsNotInherited(t *testing.T) {
+// The till may miss the answer to a refused payment too: its record must not go
+// before the older paid ones.
+func TestARefusedPaymentOutlivesOlderPaidOnes(t *testing.T) {
+	kv := memKV{}
+	paid := func(from, n int) {
+		for i := range n {
+			id := fmt.Sprintf("p%d", from+i)
+			_ = putAttempt(kv, unclear(id))
+			markPaid(kv, id)
+		}
+	}
+	paid(0, maxAttempts)
+	_ = putAttempt(kv, attemptEntry{ID: "refused"})
+	paid(maxAttempts, 20)
+	none := apiFunc(func(_, _ string, _ []byte) ([]byte, int, bool) { return nil, 404, true })
+	if m := statusOf(t, none, kv, eventPayload{AuthorizeRequestID: "refused", Amount: 400, Kind: "authorize"}); m["outcome"] != "declined" {
+		t.Fatalf("outcome = %v, want declined", m)
+	}
+}
+
+// Another payment may write its record at the same moment, so the mark never
+// touches the shared list. It belongs to one try: a new try is not paid because
+// an earlier one was.
+func TestPaidMarkLeavesTheListAloneAndIsForOneTry(t *testing.T) {
 	kv := memKV{}
 	_ = putAttempt(kv, unclear("a"))
+	before := kv[attemptsKey]
 	markPaid(kv, "a")
-	if e, _ := findAttempt(kv, "a"); !e.Paid || e.Ref != "cl-a" {
-		t.Fatalf("after the mark: %+v", e)
+	if kv[attemptsKey] != before {
+		t.Fatal("the mark rewrote the list of payments")
 	}
-	_ = putAttempt(kv, unclear("a"))
-	if e, _ := findAttempt(kv, "a"); e.Paid {
-		t.Fatal("a new try kept the paid mark")
+	e, _ := findAttempt(kv, "a")
+	if !settled(loadPaid(kv), e) {
+		t.Fatal("not marked")
+	}
+	e.Ref = "cl-a-second-try"
+	if settled(loadPaid(kv), e) {
+		t.Fatal("a new try counts as paid")
+	}
+	for i := range 3 * maxAttempts {
+		id := fmt.Sprintf("p%d", i)
+		_ = putAttempt(kv, unclear(id))
+		markPaid(kv, id)
+		markPaid(kv, id)
+	}
+	if n := len(loadPaid(kv)); n != maxAttempts || len(kv[paidKey]) > 2<<10 {
+		t.Fatalf("%d marks, %d bytes", n, len(kv[paidKey]))
 	}
 }
 
@@ -117,6 +156,7 @@ func TestAttemptListStaysBelowTheTillsValueLimit(t *testing.T) {
 // the till's request id. Only "paid" counts: a failed or missing try says
 // nothing about a later one, and a Solo reference holds the start time, which
 // the till does not send.
+// Go is part of the preview: with it off nothing is asked, see below.
 func TestStatusFindsAGoPaymentWithoutARecord(t *testing.T) {
 	const paid = `{"id":"u1","status":"SUCCESSFUL","amount":12.5}`
 	for _, c := range []struct {
@@ -174,8 +214,21 @@ func TestALateFindIsMarkedPaid(t *testing.T) {
 		if out := pay(kv); !out.approved {
 			t.Fatalf("%s: setup: %+v", name, out)
 		}
-		if e, _ := findAttempt(kv, "a"); !e.Paid {
+		if e, _ := findAttempt(kv, "a"); !settled(loadPaid(kv), e) {
 			t.Errorf("%s: not marked paid: %+v", name, e)
 		}
+	}
+}
+
+func TestStatusDoesNotSearchGoWithThePreviewOff(t *testing.T) {
+	calls := 0
+	api := apiFunc(func(_, _ string, _ []byte) ([]byte, int, bool) {
+		calls++
+		return []byte(`{"id":"u1","status":"SUCCESSFUL","amount":12.5}`), 200, true
+	})
+	out := statusHookFromSettings(withFlag("false"), func(string, string) sumupAPI { return api }, memKV{},
+		&fakeClock{t: time.Unix(1_800_000_000, 0)}, eventPayload{AuthorizeRequestID: "a", Amount: 1250, Kind: "authorize"})
+	if string(out) != `{"outcome":"pending"}` || calls != 0 {
+		t.Fatalf("%s after %d calls, want pending and none", out, calls)
 	}
 }

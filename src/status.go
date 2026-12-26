@@ -20,7 +20,7 @@ func statusHookFromSettings(get func(string) string, mk apiMaker, kv kvStore, cl
 	key, merchant := strings.TrimSpace(get("sumup_api_key")), strings.TrimSpace(get("sumup_merchant_code"))
 	rec, found := findAttempt(kv, strings.TrimSpace(p.AuthorizeRequestID))
 	// SumUp has no holds, so capture and release are never ours. Without a
-	// record only a Go payment can be looked for: that is not "not_found".
+	// record only a Go payment can be looked for (part of the preview): that is not "not_found".
 	if found && (p.Kind == "" || p.Kind == "authorize") {
 		if rec.Ref == "" && len(rec.Unproven) == 0 {
 			m["outcome"] = "declined" // refused, or ended without a payment
@@ -35,13 +35,10 @@ func statusHookFromSettings(get func(string) string, mk apiMaker, kv kvStore, cl
 		if len(rec.Unproven) > 0 && m["outcome"] != "approved" {
 			m = map[string]any{"outcome": "pending"} // an earlier try has no proof (sale.go)
 		}
-	} else if id := strings.TrimSpace(p.AuthorizeRequestID); !found && id != "" && (p.Kind == "" || p.Kind == "authorize") && key != "" && merchant != "" {
+	} else if id := strings.TrimSpace(p.AuthorizeRequestID); !found && id != "" && capsEnabled(get) && (p.Kind == "" || p.Kind == "authorize") && key != "" && merchant != "" {
 		c := &readerCharger{api: mk(key, merchant), clk: clk, kv: kv, merchantCode: merchant, start: clk.now(), caps: true, readOnly: true}
 		if a := c.searchGo(id, p); a != nil {
 			m = a
-			if !capsEnabled(get) {
-				delete(m, "receipt_text")
-			}
 		}
 	}
 	b, _ := json.Marshal(m)
