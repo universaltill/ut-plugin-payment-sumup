@@ -121,3 +121,20 @@ func TestUnsentPartIsComparedWithSumUpOnARepeat(t *testing.T) {
 }
 
 func olderB(s *shopSumUp) { s.refunds["B"] = []shopRefund{{300, sentUnix - day, "REFUNDED"}} }
+
+// Nobody touched B: a repeat that finds A at SumUp, or sends it again, ends the
+// refund with one request for B.
+func TestRepeatedSplitIsFinishedWhenNobodyGaveBBack(t *testing.T) {
+	for _, arrived := range []bool{false, true} {
+		s := splitShop()
+		kv, links := legEnv()
+		s.lose, s.loseUnsent = 1, !arrived
+		refundSale(s, testMerchant, kv, links, splitRefund(s.now))
+		s.now += 300
+		for range 2 {
+			if _, r := refundSale(s, testMerchant, kv, links, splitRefund(s.now)); r != "" || s.back("A") != 1000 || s.back("B") != 500 {
+				t.Errorf("arrived=%v: %q, A %d, B %d back", arrived, r, s.back("A"), s.back("B"))
+			}
+		}
+	}
+}
