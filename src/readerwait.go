@@ -115,11 +115,12 @@ func (c *readerCharger) clearCancel() {
 	}
 }
 
-// cancelHook is payment.sumup.cancel. It only leaves a marker: the authorize
-// call that is still running stops the reader (one sender, so a late terminate
-// can never hit the next payment) and gives the verdict. false = not taken,
-// and the till tells the cashier so: the preview is off, or a SumUp Go reader,
-// for which SumUp documents no way to stop a payment.
+// cancelHook leaves the mark for the authorize call that runs, or is about to:
+// that call stops the reader (one sender, so a late terminate can never hit the
+// next payment) and gives the verdict. A payment without a running call is
+// stopLeftover's (leftover.go). false = not taken, and the till tells the
+// cashier so: the preview is off, or a SumUp Go reader, for which SumUp
+// documents no way to stop a payment.
 func cancelHook(on bool, readerKind string, kv kvStore, p eventPayload) bool {
 	id := strings.TrimSpace(p.AuthorizeRequestID)
 	if !on || readerKind == "go" || id == "" {

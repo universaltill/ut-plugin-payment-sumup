@@ -83,9 +83,28 @@ func readersHookAnswer(get func(string) string, mk apiMaker, p eventPayload) []b
 	return readersAnswer(mk(key, merchant), merchant, p)
 }
 
-// cancelHookFromSettings runs payment.sumup.cancel; false = not taken.
-func cancelHookFromSettings(get func(string) string, kv kvStore, p eventPayload) bool {
-	return cancelHook(capsEnabled(get), chooseReaderKind(p.ReaderKind, get("sumup_reader_kind")), kv, p)
+// cancelHookFromSettings runs payment.sumup.cancel. true = the running payment
+// call will stop the machine, or the machine no longer asks for this payment.
+// false = it may still ask, and has to be cancelled there.
+func cancelHookFromSettings(get func(string) string, mk apiMaker, kv kvStore, clk clock, p eventPayload) bool {
+	mark := func() bool {
+		return cancelHook(capsEnabled(get), chooseReaderKind(p.ReaderKind, get("sumup_reader_kind")), kv, p)
+	}
+	rec, found := findAttempt(kv, strings.TrimSpace(p.AuthorizeRequestID))
+	if !found || rec.Ref == "" || runningNow(kv, rec.ID, clk.now().Unix()) {
+		return mark()
+	}
+	key, merchant := strings.TrimSpace(get("sumup_api_key")), strings.TrimSpace(get("sumup_merchant_code"))
+	if key == "" || merchant == "" {
+		return false
+	}
+	c := &readerCharger{api: mk(key, merchant), clk: clk, kv: kv, merchantCode: merchant, readerID: rec.Reader, start: clk.now(), readOnly: true}
+	if c.stopLeftover(rec) {
+		return true
+	}
+	mark() // for a Pay again that has not started yet
+	logf("sumup: the machine may still ask for the payment of %s; cancel it there", maskRef(rec.Ref))
+	return false
 }
 
 // receiptHookFromSettings is payment.sumup.receipt's stdout JSON; dark, it

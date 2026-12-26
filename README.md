@@ -338,6 +338,24 @@ A payment is started only when the plugin could save its record of it. If it
 cannot, nothing is sent and the till says that the card reader could not start
 (`reader_not_ready`).
 
+## Stop after New sale (v1.14.6)
+
+When a payment is unclear and the cashier presses **New sale**, the till calls
+the hook `payment.sumup.cancel` (ut-docs#8848). No payment call runs any more, so
+the hook stops the Solo reader itself. This works for every shop.
+
+SumUp's stop call does not name a payment: it stops whatever the reader shows.
+So the plugin sends it only while SumUp says that this payment's own checkout is
+still `pending`, and then reads the checkout again, for up to 3 seconds, to see
+that it is over. In every other case it stops nothing and says so to the till:
+the reader **may still ask for the old amount and must be cancelled there**.
+That is so when SumUp's answer to the start of the payment was lost (then there
+is no checkout to ask about), when the reader or the internet is off, for an
+`expired` checkout, and for SumUp Go.
+
+A stop is no proof that nothing was paid. The payment stays on the till's list
+for a manager until SumUp shows how it ended.
+
 ## Capabilities preview (off by default, UNVERIFIED)
 
 Built and tested only against a fake SumUp made from SumUp's published API

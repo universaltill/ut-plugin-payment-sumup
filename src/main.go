@@ -383,10 +383,11 @@ func main() {
 	}
 	persistResult = !strings.HasSuffix(ev.Type, ".refund")
 
-	// The cashier's Cancel (readerwait.go): the running authorize call acts on
-	// it. Not taken = non-zero exit, and the till says so.
+	// The cashier's Cancel, or New sale on an unclear payment: the running
+	// authorize call acts on it (readerwait.go), else the hook does
+	// (leftover.go). Not taken = non-zero exit.
 	if strings.HasSuffix(ev.Type, ".cancel") {
-		if !cancelHookFromSettings(setting, pluginKV, ev.Payload) {
+		if !cancelHookFromSettings(setting, newHostSumUp, pluginKV, realClock{}, ev.Payload) {
 			os.Exit(declinedExit)
 		}
 		os.Exit(approvedExit)
