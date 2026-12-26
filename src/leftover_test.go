@@ -18,6 +18,7 @@ type leftoverSumUp struct {
 	down     bool
 	stops    int
 	stopPath string
+	onRead   func()
 	reads    int
 }
 
@@ -27,6 +28,9 @@ func (f *leftoverSumUp) call(m, p string, b []byte) ([]byte, int, bool) {
 		return nil, 0, false
 	case m == "GET" && strings.HasSuffix(p, "/readers/rdr_1/checkout/co-1"):
 		f.reads++
+		if f.onRead != nil {
+			f.onRead()
+		}
 		if f.checkout == "" {
 			return nil, 404, true
 		}
@@ -62,8 +66,22 @@ func TestCancelStopsALeftoverPayment(t *testing.T) {
 		if f.stops != 1 || !strings.HasSuffix(f.stopPath, "/readers/rdr_1/terminate") {
 			t.Errorf("preview %q: %d stops, last %q; want one on rdr_1", flag, f.stops, f.stopPath)
 		}
-		if kv[cancelKey] != "" {
+		if cancelAsked(kv, "a") {
 			t.Errorf("preview %q: a mark stays for a call that does not run: %q", flag, kv[cancelKey])
+		}
+	}
+}
+
+// There is one cancel mark. The hook can take seconds, and by then the cashier
+// may have cancelled the next sale: that Cancel must stay.
+func TestCancelOfALeftoverKeepsALaterCancel(t *testing.T) {
+	for _, stopTo := range []string{"cancelled", ""} { // stopped, not stopped
+		f, kv, clk := leftoverWorld()
+		f.stopTo = stopTo
+		f.onRead = func() { markCancel(kv, "b", clk.t.Unix()) }
+		cancelLeftover(t, "true", f, kv, clk, eventPayload{AuthorizeRequestID: "a", ReaderKind: "solo", Now: clk.t.Unix()})
+		if !cancelAsked(kv, "b") {
+			t.Errorf("stop to %q: the later Cancel is gone, the mark is %q", stopTo, kv[cancelKey])
 		}
 	}
 }

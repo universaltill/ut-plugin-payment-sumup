@@ -1,4 +1,4 @@
-# Review record: New sale stops an unclear payment on the reader (v1.14.6, ut-docs#8848)
+# Review record: New sale stops an unclear payment on the reader when SumUp can name it (v1.14.6, ut-docs#8848)
 
 **Independent review: pending.**
 
@@ -15,11 +15,14 @@ With the preview off the hook refused; with it on it left a mark for a payment c
 
 ## Risks for the reviewer
 
-1. **Another sale must never be stopped.** SumUp's terminate names no payment (SumUp's OpenAPI file, read 2026-12-26), so the proof is the checkout's own `pending`. One gap stays: between that read and the stop the payment can end and another till can
-   start a sale on the same reader. That sale would end without a charge. The payment flow itself has had the same gap since v1.14.0 (`settleCaps`).
-2. **A lost answer to the start request leaves no checkout id.** Then nothing is stopped and the cashier must cancel on the reader. SumUp has no call that lists a reader's checkouts.
+1. **Another sale must never be stopped.** SumUp's terminate names no payment (SumUp's OpenAPI file, read 2026-12-26), so the proof is the checkout's own `pending`. One gap stays on a reader shared by two tills: another
+   till can start a sale while SumUp still says that ours is `pending`. That is the moment between that read and the stop, and also the time from the end of our payment until SumUp shows it, which nobody has
+   measured yet. That sale would end without a charge. The payment flow itself has had such a gap since v1.14.0 (`settleCaps`).
+2. **A lost answer to the start request leaves no checkout id.** Then nothing is stopped and the cashier must cancel on the reader: ut-docs#8848 stays open for that case. SumUp has no call that lists a reader's checkouts.
 3. The time: one read, one stop, three reads with a second between. The till allows 8 s. A slow connection can use that up; then the till sees no answer, which it treats like "not stopped".
 4. The payment flow writes storage twice more (the note and its end). A failed write is only logged. Without a note a running payment would be stopped by the hook as well as by its own call.
+
+5. The cancel mark has one place. It is written before the first call to SumUp and cleared only while it is still this payment's, so a Cancel of the next sale is never lost (`TestCancelOfALeftoverKeepsALaterCancel`).
 
 ## Tests
 

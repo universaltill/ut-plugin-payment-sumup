@@ -94,15 +94,20 @@ func cancelHookFromSettings(get func(string) string, mk apiMaker, kv kvStore, cl
 	if !found || rec.Ref == "" || runningNow(kv, rec.ID, clk.now().Unix()) {
 		return mark()
 	}
+	// For a Pay again that has not started yet. Before the first call: there is
+	// one mark, and seconds later it may be the next sale's.
+	mark()
 	key, merchant := strings.TrimSpace(get("sumup_api_key")), strings.TrimSpace(get("sumup_merchant_code"))
 	if key == "" || merchant == "" {
 		return false
 	}
 	c := &readerCharger{api: mk(key, merchant), clk: clk, kv: kv, merchantCode: merchant, readerID: rec.Reader, start: clk.now(), readOnly: true}
 	if c.stopLeftover(rec) {
+		if cancelAsked(kv, rec.ID) {
+			putCancel(kv, cancelNone)
+		}
 		return true
 	}
-	mark() // for a Pay again that has not started yet
 	logf("sumup: the machine may still ask for the payment of %s; cancel it there", maskRef(rec.Ref))
 	return false
 }

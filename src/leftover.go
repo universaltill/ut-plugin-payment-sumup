@@ -68,9 +68,10 @@ const (
 
 // stopLeftover stops rec's machine. true = SumUp says that its checkout is
 // over, so the machine no longer asks for it. It never says how it ended. One
-// gap stays: the checkout can end, and another till can start a sale on the same
-// machine, in the moment between our read and our stop; that sale would then end
-// without a charge.
+// gap stays on a machine shared by two tills: another till can start a sale
+// while SumUp still says that ours is pending, from the end of ours until
+// SumUp shows it (not measured), and between our read and our stop. That sale
+// would then end without a charge.
 func (c *readerCharger) stopLeftover(rec attemptEntry) bool {
 	if rec.Checkout == "" || rec.Reader == "" || strings.HasPrefix(rec.Ref, goPrefix) {
 		return false
