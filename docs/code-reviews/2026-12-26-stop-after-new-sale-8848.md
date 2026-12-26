@@ -1,6 +1,6 @@
 # Review record: New sale stops an unclear payment on the reader when SumUp can name it (v1.14.6, ut-docs#8848)
 
-**Independent review: pending.**
+**Independent review: approved for 8854a02 (2026-12-26). After it only this record changed.**
 
 ## Why
 
@@ -27,6 +27,21 @@ With the preview off the hook refused; with it on it left a mark for a payment c
 ## Tests
 
 `src/leftover_test.go`, red first. Mutations: a stop without the `pending` proof, and ignoring the running call, both fail a test. The review ran
-six, five were caught; the sixth (no check for an empty checkout id) is caught now, because the test counts every request. Not run yet: the sandbox.
+six, five were caught; the sixth (no check for an empty checkout id) is caught now, because the test counts every request.
+
+## In the SumUp sandbox
+
+2026-12-26, virtual Solo, plugin code of 14d2104, till universal-till#3136 at 009e17ae7. "Off" and "on" are the capabilities preview.
+
+| Case | Off | On |
+|---|---|---|
+| New sale, checkout id known, not paid | one terminate (202), reader free within 0.6 s, SumUp FAILED, on the manager's list at once | the same |
+| Next sale at once on that reader | not stopped, one charge | the same |
+| Another till's payment waits on that reader | no terminate, it stays `pending` | the same |
+| Card tapped around New sale | 400 and 100 ms before and 100 ms after: paid, listed, one refund each by Ask the provider. 400 and 900 ms after: stopped, nothing charged | 100 ms before: paid, one refund. 300 ms after: stopped, nothing charged |
+| Cancel on the waiting screen | one terminate, declined, about 20 s | one terminate, declined, 1 to 2 s; once 40 s, while every call took about 10 s (cause not proven) |
+| Reader offline, New sale | terminate refused (422), exit 2, listed | not run |
+
+No payment landed on another sale. Not run with this version: a lost start answer (run with v1.14.5 only). Not tried: a real Solo.
 
 Merging to `main` tags v1.14.6 and publishes it by itself.
