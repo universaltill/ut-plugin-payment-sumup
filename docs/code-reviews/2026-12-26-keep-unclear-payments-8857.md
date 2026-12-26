@@ -1,6 +1,6 @@
 # Review record: an unclear payment is kept until newer clear ones are gone (v1.14.7, ut-docs#8857)
 
-**Independent review: pending.**
+**Independent review: approved for 6c797e9 (2026-12-26). After it only the released v1.14.6 was merged in and this record changed.**
 
 ## Why
 
