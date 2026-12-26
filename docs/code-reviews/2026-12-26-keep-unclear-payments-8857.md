@@ -30,4 +30,8 @@ In the SumUp sandbox (2026-12-26, v1.14.6) "Ask the provider" could not answer f
 
 ## Tests
 
-`src/keepunclear_test.go`, red first except the value limit, which guards the longer list. The mutations tried were all caught. Not run yet: the sandbox. Merging to `main` tags v1.14.7 and publishes it by itself.
+`src/keepunclear_test.go`, red first except the value limit, which guards the longer list. The mutations tried were all caught.
+
+In the SumUp sandbox (2026-12-26, code of c7b86b4, preview off): one unclear unpaid and one unclear paid payment, then ten more payments. Ask the provider: "nothing was charged" for the first, one refund for the second. Not run there: a full list.
+
+Merging to `main` tags v1.14.7 and publishes it by itself.
