@@ -485,7 +485,7 @@ func main() {
 	solo, goc, tipInvalid := planCharge(setting, ev.Payload.ReaderKind, chargeBase{
 		api: hostSumUp{apiKey: apiKey, merchantCode: merchantCode}, clk: realClock{}, kv: pluginKV,
 		affiliateKey: affKey, appID: appID, merchantCode: merchantCode, currency: currency,
-		readerID: readerID, requestID: ev.ID, amount: amount, start: start, wait: ev.Payload.wait(), tip: ev.Payload.Tip,
+		readerID: readerID, requestID: ev.ID, amount: amount, start: start, sent: ev.Payload.Sent, wait: ev.Payload.wait(), tip: ev.Payload.Tip,
 	})
 	if goc != nil {
 		if out := goc.run(); out.approved {

@@ -8,6 +8,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/url"
 	"strings"
 	"time"
@@ -59,6 +60,32 @@ func forgetRunning(kv kvStore, id string) {
 func runningNow(kv kvStore, id string, now int64) bool {
 	v, found := loadRunning(kv)[id]
 	return found && v[0] <= now && now <= v[1]
+}
+
+// stopKey holds the last Cancel of a payment that was open but not followed:
+// "id@unix", the time the till sent it. A Pay again of the same id can be on
+// its way then (ut-docs#8948). Apart from cancelKey, which is for a call that
+// runs with the preview on. Older tills send the same id again also for a Pay
+// that comes after the Cancel, so the two times decide (stopAsked).
+const stopKey = "stop_asked"
+
+func noteStop(kv kvStore, id string, sent int64) bool {
+	err := kv.put(stopKey, []byte(fmt.Sprintf("%s@%d", id, sent)))
+	if err != nil {
+		logf("sumup: could not store the cancel request: %v", err)
+	}
+	return err == nil
+}
+
+// stopAsked: the cashier cancelled this very Pay. The till gives whole seconds;
+// in the same second the Cancel wins, and one more Pay starts a new payment.
+func (c *readerCharger) stopAsked() bool {
+	sent := c.sent
+	if sent == 0 {
+		sent = c.start.Unix()
+	}
+	at, asked := idAt(c.kv.get(stopKey), c.requestID)
+	return asked && at >= sent
 }
 
 const (

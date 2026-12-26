@@ -27,6 +27,7 @@ type chargeBase struct {
 	requestID    string
 	amount       int64
 	start        time.Time
+	sent         int64         // when the till sent the event (unix seconds); 0 = not known
 	wait         time.Duration // authorize_wait_seconds; 0 = not sent
 	tip          int64         // the till's own tip, part of amount
 }
@@ -48,7 +49,7 @@ func planCharge(get func(string) string, payloadKind string, b chargeBase) (solo
 	return &readerCharger{
 		api: b.api, clk: b.clk, kv: b.kv, affiliateKey: b.affiliateKey, appID: b.appID,
 		merchantCode: b.merchantCode, currency: b.currency, readerID: b.readerID,
-		requestID: b.requestID, amount: b.amount, start: b.start,
+		requestID: b.requestID, amount: b.amount, start: b.start, sent: b.sent,
 		tipRates: caps.tipRates, tipTimeout: caps.tipTimeout,
 		caps: capsEnabled(get), wait: b.wait,
 	}, nil, caps.tipInvalid
@@ -96,7 +97,17 @@ func cancelHookFromSettings(get func(string) string, mk apiMaker, kv kvStore, cl
 		return cancelHook(capsEnabled(get), chooseReaderKind(p.ReaderKind, get("sumup_reader_kind")), kv, p)
 	}
 	rec, found := findAttempt(kv, strings.TrimSpace(p.AuthorizeRequestID))
-	if !found || rec.Ref == "" || runningNow(kv, rec.ID, clk.now().Unix()) {
+	if !found || rec.Ref == "" {
+		return mark()
+	}
+	// Written before the look at the running calls, and a Pay again reads it
+	// after its own note there: one of the two always sees the other.
+	sent := p.Sent
+	if sent == 0 {
+		sent = p.Now
+	}
+	noted := noteStop(kv, rec.ID, sent)
+	if runningNow(kv, rec.ID, clk.now().Unix()) {
 		return mark()
 	}
 	// For a Pay again that has not started yet. Before the first call: there is
@@ -111,7 +122,7 @@ func cancelHookFromSettings(get func(string) string, mk apiMaker, kv kvStore, cl
 		if cancelAsked(kv, rec.ID) {
 			putCancel(kv, cancelNone)
 		}
-		return true
+		return noted // else a Pay again on its way does not know
 	}
 	logf("sumup: the machine may still ask for the payment of %s; cancel it there", maskRef(rec.Ref))
 	return false

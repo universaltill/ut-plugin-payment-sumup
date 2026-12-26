@@ -371,6 +371,13 @@ is no checkout to ask about), when the reader or the internet is off, for an
 A stop is no proof that nothing was paid. The payment stays on the till's list
 for a manager until SumUp shows how it ended.
 
+**Cancel right after Pay again (v1.14.9, ut-docs#8948).** Tills v0.44.0 to
+v0.46.1 send an unclear payment to the plugin again when the cashier taps Pay
+again, and the plugin starts a new checkout when the earlier one is over. A
+Cancel that came after that Pay, but before the plugin had started on it, now
+stops the new checkout too: the answer is `cancelled`. A Cancel from before the
+Pay does not. The plugin compares the times at which the till sent the two.
+
 ## Find readers (v1.14.8)
 
 On the till's Card readers page, Find readers lists the readers that are paired

@@ -159,6 +159,7 @@ type eventPayload struct {
 	ClosedRefunds      []closedRefund `json:"closed_refunds"` // .refund: what a manager decided about earlier refunds
 	EventID            string         `json:"-"`              // set from the event envelope
 	Now                int64          `json:"-"`              // unix seconds at the plugin's start (refunds)
+	Sent               int64          `json:"-"`              // unix seconds when the till sent the event; 0 = not known
 }
 
 // closedRefund: decision is "refunded" or "not_refunded" (ut-docs#8587).
@@ -170,6 +171,7 @@ type closedRefund struct {
 type event struct {
 	ID      string       `json:"id"`
 	Type    string       `json:"type"`
+	Time    string       `json:"timestamp"` // when the till sent it, whole seconds
 	Payload eventPayload `json:"payload"`
 }
 
@@ -186,6 +188,9 @@ func parseEvent(raw []byte) event {
 	var ev event
 	_ = json.Unmarshal(raw, &ev)
 	ev.Payload.TransactionRef = strings.TrimSpace(ev.Payload.TransactionRef)
+	if t, err := time.Parse(time.RFC3339, ev.Time); err == nil {
+		ev.Payload.Sent = t.Unix()
+	}
 	return ev
 }
 
