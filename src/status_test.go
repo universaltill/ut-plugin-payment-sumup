@@ -37,6 +37,8 @@ func TestStatusHook(t *testing.T) {
 		{"being paid", `{"id":"u1","status":"PENDING"}`, "", &attemptEntry{ID: "a", Ref: "cl"}, "pending"},
 		{"no transaction, checkout open", "", "pending", &attemptEntry{ID: "a", Ref: "cl", Checkout: "co", Reader: "rdr_1"}, "pending"},
 		{"no transaction, checkout cancelled", "", "cancelled", &attemptEntry{ID: "a", Ref: "cl", Checkout: "co", Reader: "rdr_1", Ended: 1_799_999_900}, "cancelled"},
+		// Sandbox 2026-12-26: an expired checkout was paid on the reader afterwards.
+		{"no transaction, checkout expired", "", "expired", &attemptEntry{ID: "a", Ref: "cl", Checkout: "co", Reader: "rdr_1", Ended: 1_799_999_000}, "pending"},
 		{"no transaction, nothing to ask", "", "", &attemptEntry{ID: "a", Ref: "ut-a-1"}, "pending"},
 		{"Go payment", paid, "", &attemptEntry{ID: "a", Ref: "utgo-a", Seq: 1}, "approved"},
 		{"Go payment with the till's own tip inside", `{"id":"u1","status":"SUCCESSFUL","amount":12.5,"tip_amount":1.5}`, "", &attemptEntry{ID: "a", Ref: "utgo-a", Seq: 1}, "approved"},
@@ -192,6 +194,7 @@ func TestStatusProgress(t *testing.T) {
 		{"start not answered yet", "", "ONLINE", "IDLE", "ut-a-1", false, "not_on_machine"},
 		{"reader still idle", "", "ONLINE", "IDLE", "cl", false, "not_on_machine"},
 		{"reader offline", "", "OFFLINE", "IDLE", "cl", false, "not_on_machine"},
+		{"reader went offline with the payment", "", "OFFLINE", "WAITING_FOR_CARD", "cl", false, nil}, // sandbox 2026-12-26
 		{"reader updates itself", "", "ONLINE", "UPDATING_FIRMWARE", "cl", false, "not_on_machine"},
 		{"customer picks a tip", "", "ONLINE", "SELECTING_TIP", "cl", false, "on_machine"},
 		{"card being read", `{"id":"u1","status":"PENDING"}`, "ONLINE", "IDLE", "cl", false, "on_machine"},

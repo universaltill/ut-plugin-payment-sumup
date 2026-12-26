@@ -98,10 +98,13 @@ func (c *readerCharger) progress(rec attemptEntry) string {
 	switch {
 	case !ok || code != 200 || status == "":
 		return ""
+	case state == "SELECTING_TIP" || strings.HasPrefix(state, "WAITING_FOR_"):
+		if status != "ONLINE" {
+			return "" // it had the payment when the connection went; now nobody knows
+		}
+		return "on_machine"
 	case status != "ONLINE" || state == "IDLE" || state == "UPDATING_FIRMWARE":
 		return "not_on_machine"
-	case state == "SELECTING_TIP" || strings.HasPrefix(state, "WAITING_FOR_"):
-		return "on_machine"
 	}
 	return ""
 }

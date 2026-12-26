@@ -193,7 +193,9 @@ func (c *goCharge) try() readerOutcome {
 		return refusedReader(earlySaleCode(c.kv, c.requestID, "network_error")) // offline, and nothing was sent (declinecodes.go)
 	}
 	clientID := goClientID(c.requestID, seq, now.Unix())
-	putAttempt(c.kv, attemptEntry{ID: c.requestID, Ref: clientID, Seq: seq, At: now.Unix()})
+	if putAttempt(c.kv, attemptEntry{ID: c.requestID, Ref: clientID, Seq: seq, At: now.Unix()}) != nil {
+		return refusedReader(earlySaleCode(c.kv, c.requestID, declineNotRecorded))
+	}
 
 	appID := c.appID
 	if appID == "" {

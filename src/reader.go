@@ -252,8 +252,8 @@ func (c *readerCharger) try() readerOutcome {
 	// 30 s while SumUp has already taken the checkout and the reply hangs;
 	// the re-tap of Pay must then find and settle it, not start a second one.
 	rec := c.attempt(foreignID, "", startedAt)
-	if foreignID != "" {
-		putAttempt(c.kv, rec)
+	if foreignID != "" && putAttempt(c.kv, rec) != nil {
+		return refusedReader(earlySaleCode(c.kv, c.requestID, declineNotRecorded))
 	}
 	body, status, ok := c.api.call("POST", c.readerPath("checkout"), reqBody)
 	var checkout struct {

@@ -17,6 +17,11 @@ import "strings"
 const (
 	declineRefundDenied  = "refund_denied"   // SumUp refused it for good (a definite 4xx)
 	declineRefundNotSent = "refund_not_sent" // certain: no refund request left the till
+
+	// declineNotRecorded: the payment could not be written down, so it was not
+	// started: nobody could find it again (status.go). The till shows "The card
+	// reader could not start. Nothing was charged."
+	declineNotRecorded = "reader_not_ready"
 )
 
 // sumupAnswers reports whether SumUp answers this GET at all, whatever it says.

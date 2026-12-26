@@ -334,6 +334,10 @@ It only reads. `approved` needs the amount the till asked for, `declined` and
 seconds, counted from the first time the till asked. The card lines for the
 receipt are sent only with the preview on.
 
+A payment is started only when the plugin could save its record of it. If it
+cannot, nothing is sent and the till says that the card reader could not start
+(`reader_not_ready`).
+
 ## Capabilities preview (off by default, UNVERIFIED)
 
 Built and tested only against a fake SumUp made from SumUp's published API

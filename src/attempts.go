@@ -51,7 +51,7 @@ func findAttempt(kv kvStore, id string) (attemptEntry, bool) {
 
 // putAttempt stores e (replacing any entry with its id), newest last,
 // trimmed to maxAttempts. A no-op for an empty id (an older till sends none).
-// The error matters where the record is the only proof (sale.go).
+// No payment starts when its record cannot be saved (reader.go, gocheckout.go).
 func putAttempt(kv kvStore, e attemptEntry) error {
 	if e.ID == "" {
 		return nil
@@ -71,7 +71,7 @@ func putAttempt(kv kvStore, e attemptEntry) error {
 	}
 	b, _ := json.Marshal(list)
 	if err := kv.put(attemptsKey, b); err != nil {
-		logf("sumup: could not save the attempt record (%v); a retry of this sale may start a new charge", err)
+		logf("sumup: could not save the record of a payment (%v)", err)
 		return err
 	}
 	return nil
