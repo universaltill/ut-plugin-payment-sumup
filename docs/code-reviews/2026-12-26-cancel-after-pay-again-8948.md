@@ -1,6 +1,6 @@
 # Review record: a Cancel right after Pay again also stops the new payment (v1.14.9, ut-docs#8948)
 
-**Independent review: open.**
+**Independent review: approved for f0e79d6 (2026-12-26), two low findings. After it only tests and this record changed.**
 
 ## Why
 
@@ -29,10 +29,11 @@ Stripe compares the Cancel with the start of the authorize call, so a Cancel han
 2. **Two calls side by side.** The hook writes its note and then looks at `running`; Pay again writes `running` and then reads the note. One of them sees the other. If both do, the till hears no from the hook and `cancelled` from the payment.
 3. One place for the note: a Cancel of another payment replaces it. The till has one open sale at a time.
 4. Still open: a Cancel during a running call is refused with the preview off, as before, and also when no earlier checkout is on record.
+5. Left over: the till marks the payment active just before it makes the Pay event. If it stalls there for a second, a Cancel can carry an earlier time than the Pay and is not followed. The card can then be charged; the sale is recorded as paid.
 
 ## Tests
 
-`src/cancelnext_test.go`, red first (2 checkouts, 1 charged). Mutations, each fails a test: `>=` to `>`; any earlier Cancel followed; another payment's Cancel followed; no check in `try()`; the hook says yes without a stored note; look before write; the send time not passed on.
+`src/cancelnext_test.go`, red first (2 checkouts, 1 charged). Mutations, each fails a test: `>=` to `>`; any earlier Cancel followed; another payment's Cancel followed; no check in `try()`; the hook says yes without a stored note; look before write; the send time not passed on (`planCharge`; for `main.go`, which no test can run, a test reads the source line); the Cancel's handling time instead of its send time. The last two were added after the review.
 
 ## In the SumUp sandbox
 
@@ -42,5 +43,7 @@ Virtual Solo, 3.00 each, the plugin's Go code against SumUp's real API (`cancelH
 |---|---|---|
 | Pay again sent, then Cancel, then the call starts | Cancel taken, new checkout, 3.00 charged | Cancel taken, no new checkout, `cancelled`, not charged |
 | Cancel, a second later Pay again | paid once | paid once |
+
+The 1.14.9 package on a till v0.46.2: a 3.00 sale was paid once. Before it, a first try on that till was stopped after about 2 s because the plugin had just been allowed (a till fault, fixed in universal-till PR 3180).
 
 Not run: this order of events on a till (the moment is too short to hit), a real Solo.

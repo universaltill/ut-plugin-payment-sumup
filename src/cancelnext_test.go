@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -65,6 +67,31 @@ func TestCancelBeforePayAgainDoesNotStopIt(t *testing.T) {
 	}
 	if out := payAgain(t, f, kv, clk, clk.t.Unix()); !out.approved || len(f.checkouts) != 2 {
 		t.Errorf("Pay again after the Cancel: %+v, %d checkouts", out, len(f.checkouts))
+	}
+}
+
+// The hook can be handled late. The time the till sent the Cancel counts.
+func TestCancelHandledLateDoesNotStopALaterPay(t *testing.T) {
+	clk, f, kv := payAgainWorld(t)
+	cancelled := clk.t.Unix()
+	clk.sleep(2 * time.Second)
+	if !cancelPay(f, kv, clk, "a", cancelled) {
+		t.Fatal("the Cancel was not taken")
+	}
+	if out := payAgain(t, f, kv, clk, cancelled+1); !out.approved {
+		t.Errorf("a Pay sent after the Cancel: %+v", out)
+	}
+}
+
+// main.go is built for wasip1 only, so no test runs it. Without this field a
+// Pay that waited counts from its late start and the Cancel is missed.
+func TestMainPassesTheSendTime(t *testing.T) {
+	b, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), "sent: ev.Payload.Sent,") {
+		t.Error("main.go does not pass the time the till sent the Pay")
 	}
 }
 
