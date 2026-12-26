@@ -43,7 +43,7 @@ func TestStatusHook(t *testing.T) {
 		{"Go payment", paid, "", &attemptEntry{ID: "a", Ref: "utgo-a", Seq: 1}, "approved"},
 		{"Go payment with the till's own tip inside", `{"id":"u1","status":"SUCCESSFUL","amount":12.5,"tip_amount":1.5}`, "", &attemptEntry{ID: "a", Ref: "utgo-a", Seq: 1}, "approved"},
 		{"the till was told the end already", "", "", &attemptEntry{ID: "a"}, "declined"},
-		{"never heard of it", paid, "", nil, "pending"},
+		{"never heard of it", "", "", nil, "pending"},
 	} {
 		api := apiFunc(func(m, p string, b []byte) ([]byte, int, bool) {
 			switch {

@@ -74,6 +74,7 @@ func recheckUnproven(kv kvStore, id string, can func() bool, look func(ref strin
 // becomes outcome_unknown, without not_charged.
 func finishSale(kv kvStore, id string, out readerOutcome) readerOutcome {
 	if out.approved {
+		markPaid(kv, id)
 		return out
 	}
 	if rec, found := findAttempt(kv, id); found && len(rec.Unproven) > 0 {
