@@ -55,10 +55,19 @@ func planCharge(get func(string) string, payloadKind string, b chargeBase) (solo
 }
 
 // readersHookAnswer is payment.sumup.readers' stdout JSON. Op "list" is
-// served only with the preview on; everything else is v1.12.0's answer.
+// served in every shop (ut-docs#8943); an unknown op answers an empty list.
 func readersHookAnswer(get func(string) string, mk apiMaker, p eventPayload) []byte {
 	key := strings.TrimSpace(get("sumup_api_key"))
 	merchant := strings.TrimSpace(get("sumup_merchant_code"))
+	if p.Op == "list" {
+		if key == "" {
+			return listAnswerJSON([]listedReader{}, "no_api_key")
+		}
+		if merchant == "" {
+			return listAnswerJSON([]listedReader{}, "no_merchant_code")
+		}
+		return readersListAnswer(mk(key, merchant), time.Now)
+	}
 	if key == "" {
 		rows := []readerState{}
 		if p.Op == "state" {
@@ -72,11 +81,7 @@ func readersHookAnswer(get func(string) string, mk apiMaker, p eventPayload) []b
 		b, _ := json.Marshal(map[string]any{"readers": rows})
 		return b
 	}
-	if readersListOn(get, p.Op) {
-		return readersListAnswer(mk(key, merchant), time.Now)
-	}
 	if p.Op != "state" {
-		// v1.12.0: any other op answers an empty list with no call.
 		b, _ := json.Marshal(map[string]any{"readers": []readerState{}})
 		return b
 	}

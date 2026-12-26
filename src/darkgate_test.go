@@ -8,7 +8,7 @@ import (
 )
 
 // Dark gate (v1.13.0): the capabilities (receipt hook, on-reader tip screen,
-// SumUp Go checkout, reader pairing/settings card, readers op "list") are
+// SumUp Go checkout, reader pairing/settings card) are
 // proven only against a fake built from SumUp's published docs, never against
 // real SumUp, so they ship OFF behind one bool plugin setting a shop never
 // sees on the settings screen. Off must be exactly v1.12.0.
@@ -44,9 +44,6 @@ func TestCapsOptionsAreLegacyWhileThePreviewIsOff(t *testing.T) {
 		if capsEnabled(settingsOf(m)) {
 			t.Errorf("flag %q: capabilities must be off", flag)
 		}
-		if readersListOn(settingsOf(m), "list") {
-			t.Errorf("flag %q: readers op list must stay v1.12.0 (not served)", flag)
-		}
 	}
 }
 
@@ -62,9 +59,6 @@ func TestCapsOptionsFollowTheSettingsOnceThePreviewIsOn(t *testing.T) {
 	bad := capsOptions(settingsOf(map[string]string{capsFlagSetting: "true", "sumup_tip_percents": "10,10"}), "")
 	if bad.tipRates != nil || !bad.tipInvalid {
 		t.Fatalf("an invalid tip setting turns the tip screen off and says so: %+v", bad)
-	}
-	if !readersListOn(settingsOf(m), "list") || readersListOn(settingsOf(m), "state") {
-		t.Fatal("op list is served only with the preview on, op state never by the list path")
 	}
 }
 
@@ -218,13 +212,10 @@ func TestDarkAuthorizeSendsTheV112CheckoutBody(t *testing.T) {
 	}
 }
 
-func TestReadersHookDarkListIsV112(t *testing.T) {
+func TestReadersHookWithoutAKeyCallsNobody(t *testing.T) {
 	made, calls := 0, 0
-	for _, flag := range []string{"", "false"} {
-		out := readersHookAnswer(withFlag(flag), apiMakerCounting(&made, &calls), eventPayload{Op: "list"})
-		if string(out) != `{"readers":[]}` || calls != 0 {
-			t.Fatalf("flag %q: op list answered %s with %d SumUp calls, want v1.12.0's empty list", flag, out, calls)
-		}
+	if out := readersHookAnswer(withFlag("false"), apiMakerCounting(&made, &calls), eventPayload{Op: "other"}); string(out) != `{"readers":[]}` || calls != 0 {
+		t.Fatalf("unknown op: %s, %d SumUp calls", out, calls)
 	}
 	out := readersHookAnswer(settingsOf(map[string]string{capsFlagSetting: "true"}), apiMakerCounting(&made, &calls), eventPayload{Op: "state", Readers: []string{"rdr_1"}})
 	if !strings.Contains(string(out), "no_api_key") || calls != 0 {
