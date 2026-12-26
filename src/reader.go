@@ -145,6 +145,7 @@ func (c *readerCharger) run() readerOutcome {
 	defer forgetRunning(c.kv, c.requestID)
 	if t := recheckUnproven(c.kv, c.requestID, c.canCall, c.lookup); t != nil {
 		c.stopLater(t)
+		markPaid(c.kv, c.requestID)
 		return paidReader(t)
 	}
 	return finishSale(c.kv, c.requestID, c.try())

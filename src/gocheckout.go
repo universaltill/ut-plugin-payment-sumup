@@ -143,6 +143,7 @@ func (c *goCharge) run() readerOutcome {
 	}); t != nil {
 		out := paidReader(t)
 		out.tip = max(out.tip-c.tip, 0)
+		markPaid(c.kv, c.requestID)
 		return out
 	}
 	return finishSale(c.kv, c.requestID, c.try())

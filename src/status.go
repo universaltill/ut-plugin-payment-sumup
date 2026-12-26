@@ -20,7 +20,7 @@ func statusHookFromSettings(get func(string) string, mk apiMaker, kv kvStore, cl
 	key, merchant := strings.TrimSpace(get("sumup_api_key")), strings.TrimSpace(get("sumup_merchant_code"))
 	rec, found := findAttempt(kv, strings.TrimSpace(p.AuthorizeRequestID))
 	// SumUp has no holds, so capture and release are never ours. Without a
-	// record we do not know what to ask for: that is not "not_found".
+	// record only a Go payment can be looked for (part of the preview): that is not "not_found".
 	if found && (p.Kind == "" || p.Kind == "authorize") {
 		if rec.Ref == "" && len(rec.Unproven) == 0 {
 			m["outcome"] = "declined" // refused, or ended without a payment
@@ -35,9 +35,31 @@ func statusHookFromSettings(get func(string) string, mk apiMaker, kv kvStore, cl
 		if len(rec.Unproven) > 0 && m["outcome"] != "approved" {
 			m = map[string]any{"outcome": "pending"} // an earlier try has no proof (sale.go)
 		}
+	} else if id := strings.TrimSpace(p.AuthorizeRequestID); !found && id != "" && capsEnabled(get) && (p.Kind == "" || p.Kind == "authorize") && key != "" && merchant != "" {
+		c := &readerCharger{api: mk(key, merchant), clk: clk, kv: kv, merchantCode: merchant, start: clk.now(), caps: true, readOnly: true}
+		if a := c.searchGo(id, p); a != nil {
+			m = a
+		}
 	}
 	b, _ := json.Marshal(m)
 	return b
+}
+
+// maxGoSearch: tries of one payment that searchGo looks for.
+const maxGoSearch = 3
+
+// searchGo looks for a paid Go payment that has no record any more
+// (ut-docs#8857), by our own reference: it is made of the till's request id
+// (goClientID). nil = none. A failed or missing try is no answer, a later one
+// may be paid. A Solo reference cannot be made again: it holds the second the
+// payment started, which the till does not send.
+func (c *readerCharger) searchGo(id string, p eventPayload) map[string]any {
+	for seq := 1; seq <= maxGoSearch; seq++ {
+		if m := c.statusOf(attemptEntry{ID: id, Ref: goClientID(id, seq, 0), Seq: seq}, p); m["outcome"] == "approved" {
+			return m
+		}
+	}
+	return nil
 }
 
 func (c *readerCharger) statusOf(rec attemptEntry, p eventPayload) map[string]any {
