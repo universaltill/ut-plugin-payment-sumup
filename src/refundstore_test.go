@@ -76,7 +76,7 @@ func (s *shopSumUp) call(method, path string, body []byte) ([]byte, int, bool) {
 		}
 		left := s.captured[ref] - s.back(ref)
 		if b.Amount > left {
-			return []byte(fmt.Sprintf(`{"errors":[{"code":"INVALID_AMOUNT","reason":"amount_too_high","max_refundable_amount":%d}]}`, left)), 422, !lose
+			return maxAmount(left), 400, !lose
 		}
 		st := "REFUNDED"
 		if s.pending {
@@ -120,6 +120,12 @@ func (s *shopSumUp) call(method, path string, body []byte) ([]byte, int, bool) {
 		}
 	}
 	return []byte(fmt.Sprintf(`{"id":%q,"transaction_code":%q,"status":"SUCCESSFUL","amount":%s,"events":[%s]}`, ref, "CODE-"+ref, major(s.captured[ref]), strings.Join(ev, ","))), 200, true
+}
+
+// maxAmount is SumUp's answer to a refund above what is left (sandbox
+// 2026-12-26, HTTP 400). Its page documents a 422 amount_too_high instead.
+func maxAmount(left int64) []byte {
+	return []byte(fmt.Sprintf(`{"errors":[{"code":"max_amount","detail":"Invalid amount.","reason":"Bad request","max_refundable_amount":%d}],"type":"https://developer.sumup.com/problem/bad-request","detail":"Refund failed.","status":400,"title":"Bad Request"}`, left))
 }
 
 func rfc(at int64) string { return time.Unix(at, 0).UTC().Format(time.RFC3339) }

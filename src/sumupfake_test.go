@@ -141,7 +141,7 @@ func (f *loopSumUp) handle(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if amt > tx.Amount-tx.Refunded {
-			reply(422, map[string]any{"errors": []map[string]any{{"code": "INVALID_AMOUNT", "reason": "amount_too_high", "max_refundable_amount": tx.Amount - tx.Refunded}}})
+			reply(400, json.RawMessage(maxAmount(tx.Amount-tx.Refunded)))
 			return
 		}
 		tx.Refunded += amt

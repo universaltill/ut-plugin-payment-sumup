@@ -8,9 +8,9 @@ import (
 	"testing"
 )
 
-// ledgerSumUp models the v1.0 refund call: 201 on success, 422 with
-// max_refundable_amount 0 when nothing is left, 409 when the amount is above
-// what is left (SumUp has no idempotency key on this call).
+// ledgerSumUp models the v1.0 refund call: 201 on success, the sandbox's 400
+// max_amount when the amount is above what is left (SumUp has no idempotency key
+// on this call).
 // loseReplies: the next N refunds are applied at SumUp but the plugin sees a
 // transport failure.
 type ledgerSumUp struct {
@@ -36,11 +36,8 @@ func (l *ledgerSumUp) call(method, path string, body []byte) ([]byte, int, bool)
 	}
 	l.bodies = append(l.bodies, string(body))
 	amt := req.Amount
-	if left := l.captured[txn] - l.refunded[txn]; amt > left && left == 0 {
-		// The documented answer once everything was given back.
-		return []byte(`{"title":"Refund failed","errors":[{"code":"INVALID_AMOUNT","reason":"amount_too_high","max_refundable_amount":0}]}`), 422, true
-	} else if amt > left {
-		return []byte(`{"error_code":"CONFLICT"}`), 409, true
+	if left := l.captured[txn] - l.refunded[txn]; amt > left {
+		return maxAmount(left), 400, true
 	}
 	l.refunded[txn] += amt
 	if l.loseReplies > 0 {
