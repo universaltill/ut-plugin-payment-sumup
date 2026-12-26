@@ -180,9 +180,12 @@ func (c *readerCharger) checkoutStatus(rec *attemptEntry) string {
 
 // seenOver notes on the record when the checkout was first seen over, and
 // tells whether that was endProof ago. The record stays, so the count goes on
-// at the next Pay. The outcome lookup (readOnly) never writes.
+// at the next Pay. The outcome lookup (readOnly) keeps its own note (status.go).
 func (c *readerCharger) seenOver(rec *attemptEntry) bool {
 	now := c.clk.now().Unix()
+	if c.readOnly && rec.Ended == 0 {
+		rec.Ended = overSince(c.kv, rec.Ref, now)
+	}
 	if rec.Ended == 0 || rec.Ended > now {
 		c.setEnded(rec, now)
 	}
@@ -208,6 +211,9 @@ func (c *readerCharger) checkoutEnd(rec *attemptEntry) *transactionPollEntry {
 	case checkoutOpen:
 		if rec.Ended != 0 {
 			c.setEnded(rec, 0)
+		}
+		if c.readOnly {
+			forgetOver(c.kv, rec.Ref)
 		}
 		return nil
 	case checkoutGone, checkoutUnread:

@@ -394,10 +394,7 @@ func main() {
 
 	// What happened to a payment (status.go): read only.
 	if strings.HasSuffix(ev.Type, ".status") {
-		out, ok := statusHookFromSettings(setting, newHostSumUp, pluginKV, realClock{}, ev.Payload)
-		if !ok {
-			os.Exit(declinedExit)
-		}
+		out := statusHookFromSettings(setting, newHostSumUp, pluginKV, realClock{}, ev.Payload)
 		_, _ = os.Stdout.Write(append(out, '\n'))
 		os.Exit(approvedExit)
 	}

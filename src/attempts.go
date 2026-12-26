@@ -19,10 +19,11 @@ type attemptEntry struct {
 	Ref string `json:"ref"`           // provider reference (PaymentIntent / client_transaction_id)
 	Seq int    `json:"seq,omitempty"` // provider-side attempt counter for this id
 	At  int64  `json:"at,omitempty"`  // unix seconds the provider request started
-	// Only with the capabilities preview on (readerwait.go):
-	Checkout string `json:"co,omitempty"`  // SumUp checkout_id
-	Reader   string `json:"rd,omitempty"`  // the reader it was started on
-	Ended    int64  `json:"end,omitempty"` // unix seconds we first saw it over without a transaction
+	// For the outcome lookup (status.go) and the preview (readerwait.go):
+	Checkout string `json:"co,omitempty"` // SumUp checkout_id
+	Reader   string `json:"rd,omitempty"` // the reader it was started on
+	// Only with the capabilities preview on:
+	Ended int64 `json:"end,omitempty"` // unix seconds we first saw it over without a transaction
 	// Unproven: references of earlier tries of this id that were closed only by
 	// the inference "no transaction, time over, reader idle" (sale.go). Kept by
 	// every later write of the id until SumUp shows each one FAILED, CANCELLED

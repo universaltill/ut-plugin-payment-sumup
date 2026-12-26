@@ -14,10 +14,7 @@ import (
 func statusOf(t *testing.T, api sumupAPI, kv kvStore, p eventPayload) map[string]any {
 	t.Helper()
 	mk := func(string, string) sumupAPI { return api }
-	out, ok := statusHookFromSettings(withFlag("true"), mk, kv, &fakeClock{t: time.Unix(1_800_000_000, 0)}, p)
-	if !ok {
-		t.Fatal("not answered")
-	}
+	out := statusHookFromSettings(withFlag("true"), mk, kv, &fakeClock{t: time.Unix(1_800_000_000, 0)}, p)
 	var m map[string]any
 	if err := json.Unmarshal(out, &m); err != nil {
 		t.Fatal(err)
@@ -85,10 +82,102 @@ func TestStatusHookEdges(t *testing.T) {
 	if m := statusOf(t, down, kv, eventPayload{AuthorizeRequestID: "a", Amount: 1250, Kind: "capture"}); m["outcome"] != "pending" {
 		t.Errorf("SumUp has no holds: %v", m)
 	}
-	made := 0
-	mk := func(string, string) sumupAPI { made++; return down }
-	if _, ok := statusHookFromSettings(withFlag("false"), mk, kv, &fakeClock{}, eventPayload{AuthorizeRequestID: "a"}); ok || made != 0 {
-		t.Error("dark: the hook must not answer")
+}
+
+// The lookup is not part of the preview: a till that asks before it charges
+// again keeps the sale locked while the plugin does not answer. The card lines
+// for the receipt stay part of it.
+func TestStatusAnswersWithThePreviewOff(t *testing.T) {
+	const card = `{"id":"u1","status":"SUCCESSFUL","amount":12.5,"card":{"last_4_digits":"4242","type":"VISA"}}`
+	for _, c := range []struct{ txn, want string }{
+		{card, "approved"},
+		{`{"id":"u1","status":"FAILED"}`, "declined"},
+		{`{"id":"u1","status":"PENDING"}`, "pending"},
+		{"", "pending"},
+	} {
+		api := apiFunc(func(m, p string, b []byte) ([]byte, int, bool) {
+			if m != "GET" {
+				t.Errorf("%s %s: status must only read", m, p)
+			}
+			if c.txn != "" && strings.Contains(p, "/transactions?") {
+				return []byte(c.txn), 200, true
+			}
+			return nil, 404, true
+		})
+		kv := memKV{}
+		putAttempt(kv, attemptEntry{ID: "a", Ref: "cl", At: 1_799_999_000})
+		for _, flag := range []string{"", "false"} {
+			out := statusHookFromSettings(withFlag(flag), func(string, string) sumupAPI { return api }, kv, &fakeClock{t: time.Unix(1_800_000_000, 0)}, eventPayload{AuthorizeRequestID: "a", Amount: 1250})
+			var m map[string]any
+			if err := json.Unmarshal(out, &m); err != nil {
+				t.Fatalf("%s: %v", out, err)
+			}
+			if m["outcome"] != c.want || m["receipt_text"] != nil {
+				t.Errorf("flag %q, transaction %q: %v, want %s and no receipt text", flag, c.txn, m, c.want)
+			}
+		}
+	}
+}
+
+// A checkout that never became a transaction: SumUp says it is over, and still
+// says so a minute later. Only then it is an end, with the preview off too. The
+// record of the payment is not touched: an authorize may be writing it.
+func TestStatusFindsACheckoutThatEndedWithoutATransaction(t *testing.T) {
+	checkout := "failed"
+	api := apiFunc(func(m, p string, b []byte) ([]byte, int, bool) {
+		if strings.Contains(p, "/readers/rdr_1/checkout/co") {
+			return []byte(`{"data":{"status":"` + checkout + `","payment_status":"` + checkout + `"}}`), 200, true
+		}
+		return nil, 404, true
+	})
+	kv, clk := memKV{}, &fakeClock{t: time.Unix(1_800_000_000, 0)}
+	c := &readerCharger{requestID: "a", readerID: "rdr_1"} // preview off
+	putAttempt(kv, c.attempt("cl", "co", clk.t.Unix()-120))
+	before := kv[attemptsKey]
+	ask := func() any {
+		var m map[string]any
+		_ = json.Unmarshal(statusHookFromSettings(withFlag("false"), func(string, string) sumupAPI { return api }, kv, clk, eventPayload{AuthorizeRequestID: "a", Amount: 1250}), &m)
+		return m["outcome"]
+	}
+	steps := []struct {
+		after    time.Duration
+		checkout string
+		want     string
+	}{
+		{0, "failed", "pending"},
+		{59 * time.Second, "failed", "pending"},
+		{time.Second, "pending", "pending"}, // open again: the minute starts anew
+		{10 * time.Second, "failed", "pending"},
+		{59 * time.Second, "failed", "pending"},
+		{time.Second, "failed", "declined"},
+	}
+	for i, s := range steps {
+		clk.t = clk.t.Add(s.after)
+		checkout = s.checkout
+		if got := ask(); got != s.want {
+			t.Fatalf("step %d: %v, want %s", i, got, s.want)
+		}
+	}
+	if kv[attemptsKey] != before {
+		t.Error("the attempt record changed")
+	}
+}
+
+// The reader is remembered with the preview off too, so the till can say that
+// the payment has not reached it.
+func TestStatusProgressWithThePreviewOff(t *testing.T) {
+	api := apiFunc(func(m, p string, b []byte) ([]byte, int, bool) {
+		if strings.HasSuffix(p, "/readers/rdr_1/status") {
+			return []byte(`{"data":{"status":"OFFLINE","state":"IDLE"}}`), 200, true
+		}
+		return nil, 404, true
+	})
+	kv := memKV{}
+	c := &readerCharger{requestID: "a", readerID: "rdr_1"}
+	putAttempt(kv, c.attempt("cl", "co", 1_799_999_990))
+	out := statusHookFromSettings(withFlag("false"), func(string, string) sumupAPI { return api }, kv, &fakeClock{t: time.Unix(1_800_000_000, 0)}, eventPayload{AuthorizeRequestID: "a", Amount: 1250})
+	if string(out) != `{"outcome":"pending","progress":"not_on_machine"}` {
+		t.Fatalf("%s", out)
 	}
 }
 

@@ -3,22 +3,19 @@ package main
 // payment.sumup.status (ut-docs#6577, #6440): what happened to an authorize
 // whose outcome the till does not know. Built against the PROPOSED contract
 // text (ut-docs PR 8775, reference/payment-provider-contract.md, section A);
-// no released till calls it yet and an older one ignores the hook. Read only:
-// it never stops, starts or refunds anything and never changes the attempt
-// record. Whatever SumUp does not prove is "pending". While the authorize runs
+// an older till ignores the hook. Read only: it never stops, starts or refunds
+// anything and never changes the attempt record, which a running authorize may
+// be writing. NOT part of the capabilities preview (v1.14.5): a till that asks
+// keeps the sale locked while it gets no answer. Whatever SumUp does not prove is "pending". While the authorize runs
 // the till also asks every 3 s (4 s limit) and shows "progress" to the cashier.
 
 import (
 	"encoding/json"
+	"strconv"
 	"strings"
 )
 
-// statusHookFromSettings returns the answer, or false while the capabilities
-// preview is off (non-zero exit: the till then knows nothing, as today).
-func statusHookFromSettings(get func(string) string, mk apiMaker, kv kvStore, clk clock, p eventPayload) ([]byte, bool) {
-	if !capsEnabled(get) {
-		return nil, false
-	}
+func statusHookFromSettings(get func(string) string, mk apiMaker, kv kvStore, clk clock, p eventPayload) []byte {
 	m := map[string]any{"outcome": "pending"}
 	key, merchant := strings.TrimSpace(get("sumup_api_key")), strings.TrimSpace(get("sumup_merchant_code"))
 	rec, found := findAttempt(kv, strings.TrimSpace(p.AuthorizeRequestID))
@@ -31,13 +28,16 @@ func statusHookFromSettings(get func(string) string, mk apiMaker, kv kvStore, cl
 			c := &readerCharger{api: mk(key, merchant), clk: clk, kv: kv, merchantCode: merchant,
 				readerID: rec.Reader, start: clk.now(), caps: true, readOnly: true}
 			m = c.statusOf(rec, p)
+			if !capsEnabled(get) {
+				delete(m, "receipt_text") // the card lines are part of the preview
+			}
 		}
 		if len(rec.Unproven) > 0 && m["outcome"] != "approved" {
 			m = map[string]any{"outcome": "pending"} // an earlier try has no proof (sale.go)
 		}
 	}
 	b, _ := json.Marshal(m)
-	return b, true
+	return b
 }
 
 func (c *readerCharger) statusOf(rec attemptEntry, p eventPayload) map[string]any {
@@ -104,4 +104,33 @@ func (c *readerCharger) progress(rec attemptEntry) string {
 		return "on_machine"
 	}
 	return ""
+}
+
+// overKey is the status hook's own note of when it first saw a checkout over
+// without a transaction ("ref@unix"): that must stand for endProof before it is
+// an end, and with the preview off no authorize writes attemptEntry.Ended.
+const overKey = "status_over"
+
+func overSince(kv kvStore, ref string, now int64) int64 {
+	v := kv.get(overKey)
+	if i := strings.LastIndex(v, "@"); i >= 0 && v[:i] == ref {
+		if at, err := strconv.ParseInt(v[i+1:], 10, 64); err == nil && at > 0 && at <= now {
+			return at
+		}
+	}
+	putOver(kv, ref, now)
+	return now
+}
+
+// forgetOver: the checkout is open after all.
+func forgetOver(kv kvStore, ref string) {
+	if strings.HasPrefix(kv.get(overKey), ref+"@") {
+		putOver(kv, "", 0)
+	}
+}
+
+func putOver(kv kvStore, ref string, at int64) {
+	if err := kv.put(overKey, []byte(ref+"@"+strconv.FormatInt(at, 10))); err != nil {
+		logf("sumup: status: could not note the end of a checkout: %v", err)
+	}
 }

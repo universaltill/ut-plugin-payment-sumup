@@ -177,8 +177,11 @@ func TestDarkFlowIgnoresCancelAndGetCheckout(t *testing.T) {
 	if out := runReader(t, c, clk); out.reason != "outcome_unknown" || f.getCheckouts != 0 {
 		t.Fatalf("%+v reads=%d", out, f.getCheckouts)
 	}
-	if strings.Contains(kv[attemptsKey], "co-") {
-		t.Fatalf("dark attempt record changed: %s", kv[attemptsKey])
+	// The record names the checkout and the reader for the outcome lookup only
+	// (status.go, v1.14.5): Pay again reads neither.
+	clk.t = clk.t.Add(10 * time.Minute)
+	if runReader(t, newReaderCharger(f, kv, "a"), clk); f.getCheckouts != 0 {
+		t.Fatalf("Pay again read the checkout %d times", f.getCheckouts)
 	}
 }
 
