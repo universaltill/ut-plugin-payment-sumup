@@ -179,10 +179,11 @@ func TestSandboxRefusalsAreUnderstood(t *testing.T) {
 		body              string
 		tooLarge, nothing bool
 	}{
-		"sandbox, 4.00 is left":        {500, some.Status, string(some.Body), true, false},
-		"sandbox, nothing is left":     {100, none.Status, string(none.Body), true, true},
+		"sandbox, 4.00 is left":        {500, some.Status, string(some.Body), false, false},
+		"sandbox, nothing is left":     {100, none.Status, string(none.Body), false, true},
 		"documented, 4.00 is left":     {500, 422, `{"errors":[{"code":"INVALID_AMOUNT","reason":"amount_too_high","max_refundable_amount":400}]}`, true, false},
 		"documented, nothing is left":  {500, 422, `{"errors":[{"code":"INVALID_AMOUNT","reason":"amount_too_high","max_refundable_amount":0}]}`, true, true},
+		"422, another reason":          {500, 422, `{"errors":[{"code":"PROCESSOR","reason":"declined","max_refundable_amount":0}]}`, true, false},
 		"400, no maximum":              {500, 400, `{"errors":[{"code":"max_amount","detail":"Invalid amount."}]}`, false, false},
 		"400, maximum null":            {500, 400, `{"errors":[{"code":"max_amount","max_refundable_amount":null}]}`, false, false},
 		"400, maximum is no number":    {500, 400, `{"errors":[{"code":"max_amount","max_refundable_amount":"x"}]}`, false, false},
@@ -217,18 +218,18 @@ func (r refusedOn) call(m, p string, b []byte) ([]byte, int, bool) {
 	return r.ledgerSumUp.call(m, p, b)
 }
 
-// A sale paid by two payments, from a till that names no amount per payment: the
-// first one has too little left, so the refund goes to the second, once.
-func TestSandboxRefusalLetsASplitRefundMoveOn(t *testing.T) {
+// A sale paid by two payments, without an amount per payment (no released till
+// sends that): too little is left on the first one. The refund does not go on to
+// the second: the first may have been given back in SumUp's own app.
+func TestSandboxRefusalDoesNotMoveOnToAnotherPayment(t *testing.T) {
 	for name, i := range map[string]int{"4.00 left": 2, "nothing left": 4} {
 		api := refusedOn{newLedger(0, map[string]int64{"txn-1": 1000, "txn-2": 1000}), "txn-1", newSandbox(t).Refunds[i]}
 		kv, links := legEnv()
 		p := retryPayload(500, origPayment{TransactionRef: "txn-1", Amount: 1000}, origPayment{TransactionRef: "txn-2", Amount: 1000})
 		p.Now = sentUnix
 		id, r := refundSale(api, testMerchant, kv, links, p)
-		again, r2 := refundSale(api, testMerchant, kv, links, p)
-		if r != "" || r2 != "" || id != "txn-2" || again != "txn-2" || api.refunded["txn-2"] != 500 {
-			t.Errorf("%s: (%q,%q) then (%q,%q), %d refunded", name, id, r, again, r2, api.refunded["txn-2"])
+		if r != declineRefundDenied || api.refunded["txn-2"] != 0 {
+			t.Errorf("%s: (%q,%q), %d refunded", name, id, r, api.refunded["txn-2"])
 		}
 	}
 }

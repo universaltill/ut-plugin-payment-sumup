@@ -5,9 +5,9 @@ shop**) and the features behind `sumup_capabilities_preview` (**off**). Sources:
 sandbox notes of 2026-11-17 (ut-docs#6561).
 
 **Run so far, 2026-12-26:** steps 1, 3, 4, 5 and 6 and the start of 3b, with a script that calls SumUp's API directly
-(one payment of 10.00, Virtual Solo). Their answers are in the tables as **[seen 12-26]** and in
-`src/testdata/sumup-sandbox-2026-12-26.json`. **Still open:** the timing of step 2, the later readings of 3b, step 7 and everything from 8 on:
-receipt, declined card, Cancel, tip, and all of part 2 (the plugin on a till).
+(one payment of 10.00, Virtual Solo). Later that day by hand, also API only: steps 9, 10, 11 and 12, with a full refund of 12. Their answers are in the tables as **[seen 12-26]** and in
+`src/testdata/sumup-sandbox-2026-12-26.json`. `src/sandboxreader_test.go`. **Still open:** the timing of a paid card (step 2), the later readings of 3b, step 7, the
+receipt (8) and all of part 2 (the plugin on a till).
 
 "Expected" says where it comes from: **[doc]** SumUp's reference, **[seen]** sandbox 2026-11-17, **[open]** nobody knows:
 write down what you see, there is no wrong answer.
@@ -71,10 +71,10 @@ refund() { call POST "/v1.0/merchants/$M/payments/${2:-$ID}/refunds" --data "{\"
 | 6 | `refund 400`; then `refund 100`; `show` | 201; then the same 400 with `max_refundable_amount` 0 [seen 12-26] | How "nothing left" looks. The plugin accepts the 400 and the documented 422, only with 0 (v1.14.4) |
 | 7 | `refund 100 "$CODE"` (nothing is left, so no money moves) | 404 [open] | The path wants the transaction `id`, not its code |
 | 8 | `call GET "/v1.1/receipts/$ID?mid=$M"` | 200 with card data [doc] | Card lines on the receipt |
-| 9 | `pay 1100`, `watch 100`; after 10 s press Pay and Enter | Declined on the reader; 404, then `FAILED` [seen]; checkout `failed`, `payment_status` [open] | How late a **refused** card shows; whether the checkout says it earlier |
-| 10 | `pay 500`; do not touch the reader; `stop`; `watch 90` | 202 [seen]; `FAILED` later [seen]; checkout `cancelled` [open], `payment_status` [open] | Whether Cancel on the till can be confirmed, and how fast |
-| 11 | `pay 700`; press Pay and run `stop` at the same moment; `watch 100` | [open] | **Whether a checkout can say `cancelled` while the payment went through**, and how late that payment shows |
-| 12 | `pay 800 ',"tip_rates":[0.1,0.15,0.2],"tip_timeout":30'`; choose 10 %; `ID=$(txn)`; `show` | 201; 8.80 with `tip_amount` 0.8 [doc]. The virtual reader may show no tip screen [open] | `amount` includes the tip, and the format of `tip_amount` |
+| 9 | `pay 1100`, `watch 100`; after 10 s press Pay and Enter | Declined on the reader; 404 and checkout `pending`, `payment_status` null; about 3 s after the start `FAILED`, checkout `failed`, `payment_status` `failed`, reason "Authorization declined" [seen 12-26] | How late a **refused** card shows; whether the checkout says it earlier |
+| 10 | `pay 500`; do not touch the reader; `stop`; `watch 90` | 202; at once `FAILED`, checkout `cancelled`, `payment_status` `failed` [seen 12-26] | Whether Cancel on the till can be confirmed, and how fast |
+| 11 | `pay 700`; press Pay and run `stop` at the same moment; `watch 100` | [seen 12-26], two runs. 1: about a second `PENDING` with checkout `cancelled`, `payment_status` null; then `FAILED` and `failed`. 2: 202, **but paid**: `SUCCESSFUL`, checkout `successful`, `payment_status` `successful` | **Whether a checkout can say `cancelled` while the payment went through**, and how late that payment shows |
+| 12 | `pay 800 ',"tip_rates":[0.1,0.15,0.2],"tip_timeout":30'`; choose 10 %; `ID=$(txn)`; `show` | 201; `amount` 8.8 with `tip_amount` 0.8; a refund of 880 gives all of it back, its row has the payment's `transaction_code` [seen 12-26] | `amount` includes the tip, and the format of `tip_amount` |
 
 ## 2. The plugin on a debug till (15 min)
 

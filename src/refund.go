@@ -14,13 +14,11 @@ import (
 const declineUnknownOriginal = "unknown_original_payment"
 
 // sumupTooLarge are SumUp's definite "this transaction cannot take that
-// refund" answers (409 not refundable in its state, 422 processor refused, or
-// a 400 that names less than amount as what is left); only these let a
-// split-tender refund move on to the next leg. Never any other 400.
-func sumupTooLarge(status int, body []byte, amount int64) bool {
-	left, known := maxRefundable(status, body)
-	return status == 409 || status == 422 || known && left < amount
-}
+// refund" answers (409 not refundable in its state, 422 processor refused);
+// only these let a split-tender refund move on to the next leg. The sandbox's
+// 400 for more than is left does not: the money may have gone back in SumUp's
+// own app, and the next leg would pay it again (review of PR 39).
+func sumupTooLarge(status int) bool { return status == 409 || status == 422 }
 
 // declineNoMerchantCode: the v1.0 refund endpoint needs the merchant code
 // (setting sumup_merchant_code). Never falls back to the retired legacy path.
@@ -65,7 +63,7 @@ func sendRefund(api sumupAPI, merchantCode, txnID string, amount int64) refundRe
 	_ = json.Unmarshal(body, &errResp)
 	logf("sumup: refund refused: http %d %s", status, scrubRefs(sanitizeType(errResp.Error)))
 	left, known := maxRefundable(status, body)
-	return refundReply{tooLarge: sumupTooLarge(status, body, amount), nothingLeft: known && left == 0, reason: declineRefundDenied}
+	return refundReply{tooLarge: sumupTooLarge(status), nothingLeft: known && left == 0, reason: declineRefundDenied}
 }
 
 const declineRefundUnknown = "refund_outcome_unknown"
@@ -163,7 +161,7 @@ func refundAny(api sumupAPI, merchantCode string, kv kvStore, links linkStore, p
 	default:
 		st.nameSale(&rec, p)
 		t := legTotal(p, rec.Ref)
-		ev, done := settleRefund(api, merchantCode, st, p.EventID, rec.Ref, p.Amount, rec.At, t > 0 && p.Amount >= t)
+		ev, done, _ := settleRefund(api, merchantCode, st, p.EventID, rec.Ref, p.Amount, rec.At, t > 0 && p.Amount >= t)
 		if !done {
 			return "", declineRefundUnknown // the record stays: a later retry looks again
 		}

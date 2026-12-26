@@ -99,8 +99,7 @@ func TestRefundOldRecordStillWorksOnV1(t *testing.T) {
 
 // refundOne's status handling (main's v1.11.0 behaviour, pinned directly): a
 // 5xx may have been applied, so it is refund_outcome_unknown, never a
-// definite decline. Without max_refundable_amount only 409/422 are "too large" (a
-// split refund may move on; the 400 that names it: sandboxanswers_test.go).
+// definite decline; only 409/422 are "too large" (a split refund may move on).
 func TestRefundOneServerErrorIsUnknownAndOnly409Or422AreTooLarge(t *testing.T) {
 	for _, c := range []struct {
 		status   int

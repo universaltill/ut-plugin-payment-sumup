@@ -287,26 +287,28 @@ func provenRefund(st refundStore, tx txView, eventID, ref string, amount, sentAt
 }
 
 // settleRefund answers a retry of a refund that is on record as open. full: the
-// refund is all that the payment took. done false = not known.
-func settleRefund(api sumupAPI, merchantCode string, st refundStore, eventID, ref string, amount, sentAt int64, full bool) (ev int64, done bool) {
+// refund is all that the payment took. done false = not known. byRefusal: done
+// only because SumUp says that nothing is left. That is right for this payment,
+// but SumUp's own app may have given it back, so it frees no other one.
+func settleRefund(api sumupAPI, merchantCode string, st refundStore, eventID, ref string, amount, sentAt int64, full bool) (ev int64, done, byRefusal bool) {
 	tx := readTransaction(api, merchantCode, ref)
 	if ev, ok, _ := provenRefund(st, tx, eventID, ref, amount, sentAt); ok {
-		return ev, true
+		return ev, true, false
 	}
 	if !full || tx.unclear || !tx.takes(amount) {
-		return 0, false
+		return 0, false, false
 	}
 	r := sendRefund(api, merchantCode, ref, amount)
 	if r.done {
 		st.voidBeside(ref, eventID)
-		return 0, true
+		return 0, true, false
 	}
 	if r.nothingLeft && st.alone(eventID, ref) {
-		return 0, true // with another refund of ours, it could be that one
+		return 0, true, true // with another refund of ours, it could be that one
 	}
 	// Lost again, or refused but not because the money is already back: that
 	// says nothing about the first request.
-	return 0, false
+	return 0, false, false
 }
 
 // maxRefundable is what SumUp says is left to refund (minor units), when it

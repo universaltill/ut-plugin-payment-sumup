@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -18,6 +19,7 @@ type ledgerSumUp struct {
 	refunded    map[string]int64
 	bodies      []string
 	loseReplies int
+	conflict    bool // too much is answered with a 409
 }
 
 func (l *ledgerSumUp) call(method, path string, body []byte) ([]byte, int, bool) {
@@ -36,7 +38,9 @@ func (l *ledgerSumUp) call(method, path string, body []byte) ([]byte, int, bool)
 	}
 	l.bodies = append(l.bodies, string(body))
 	amt := req.Amount
-	if left := l.captured[txn] - l.refunded[txn]; amt > left {
+	if left := l.captured[txn] - l.refunded[txn]; amt > left && l.conflict {
+		return []byte(`{"error_code":"CONFLICT"}`), 409, true
+	} else if amt > left {
 		return maxAmount(left), 400, true
 	}
 	l.refunded[txn] += amt
@@ -62,7 +66,8 @@ const testMerchant = "MCODE"
 func (l *ledgerSumUp) show(path string) ([]byte, int, bool) {
 	u, _ := url.Parse(path)
 	if code := u.Query().Get("transaction_code"); code != "" {
-		return paymentRow(code), 200, true
+		back := `"refunded_amount":` + major(l.refunded[strings.TrimPrefix(code, "CODE-")]) + `,"type"`
+		return bytes.Replace(paymentRow(code), []byte(`"type"`), []byte(back), 1), 200, true
 	}
 	ref := u.Query().Get("id")
 	if l.captured[ref] == 0 {

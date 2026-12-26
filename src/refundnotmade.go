@@ -114,6 +114,13 @@ func (st refundStore) explained(tx txView, ref, id string, booked int64) bool {
 	return tx.ok && tx.back <= max(booked, ours)
 }
 
+// nothingUnknownBack: SumUp says what went back on ref, nothing is pending, and
+// all of it is known to this till (explained). Not readable = false.
+func (st refundStore) nothingUnknownBack(api sumupAPI, merchantCode string, p eventPayload, ref string) bool {
+	tx := readTransaction(api, merchantCode, ref)
+	return tx.ok && !tx.unclear && tx.backKnown && st.explained(tx, ref, p.EventID, bookedOn(p, ref))
+}
+
 // bookedOn is what the till says it has booked as refunded on ref; -1 = it does
 // not say.
 func bookedOn(p eventPayload, ref string) int64 {
