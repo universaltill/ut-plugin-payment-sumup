@@ -132,6 +132,9 @@ type origPayment struct {
 	// RefundAmount is what core allocated to this leg (minor units); present
 	// only when the refund spans 2+ legs of the method (ut-docs#6603).
 	RefundAmount *int64 `json:"refund_amount,omitempty"`
+	// RefundedAmount is what the till has booked as refunded on this payment
+	// before this refund (.refund only). Absent = the till cannot say.
+	RefundedAmount *int64 `json:"refunded_amount,omitempty"`
 	// ReaderID is the reader the leg was paid on (ut-docs#6566): context only,
 	// never used to route or validate a refund, which goes by TransactionRef.
 	ReaderID string `json:"reader_id,omitempty"`

@@ -323,12 +323,12 @@ func TestRev_Claim1WithErrorsBetween(t *testing.T) {
 		w.want("e2", 500, declineRefundNotSent, 1, 500)
 		w.want("e2", 500, declineRefundNotSent, 1, 500)
 		w.want("e3", 500, declineRefundNotSent, 1, 500) // any new id
-		w.want("e3", 300, "", 2, 800)                   // another amount is a new refund
-		w.want("e2", 500, declineRefundNotSent, 2, 800)
-		w.want("e1", 500, "", 2, 800) // its own repeat
-		w.want("e2", 450, "", 3, 1250)
-		w.want("e2", 450, "", 3, 1250)
-		w.want("e1", 500, "", 3, 1250)
+		w.want("e3", 300, declineRefundNotSent, 1, 500) // another amount neither
+		w.want("e2", 500, declineRefundNotSent, 1, 500)
+		w.want("e1", 500, "", 1, 500) // its own repeat
+		w.want("e2", 450, "", 2, 950)
+		w.want("e2", 450, "", 2, 950)
+		w.want("e1", 500, "", 2, 950)
 	})
 }
 

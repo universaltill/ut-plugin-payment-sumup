@@ -71,11 +71,11 @@ func TestVoidIsNotBooked(t *testing.T) {
 	kv, links := legEnv()
 	st := refundsOf(kv, links)
 	st.save(refundRecord{ID: "e0", Ref: "txn-1", State: refundVoid, Amount: 500, At: sentUnix})
-	if !st.unbooked(txView{ok: true, refunds: []refundSeen{{minor: 500}}}, "txn-1", "e1", 500) {
+	if st.explained(txView{ok: true, back: 500}, "txn-1", "e1", -1) {
 		t.Error("a void refund was counted as made")
 	}
 	st.save(refundRecord{ID: "e2", Ref: "txn-1", State: refundDone, Amount: 500, At: sentUnix})
-	if st.unbooked(txView{ok: true, refunds: []refundSeen{{minor: 500}}}, "txn-1", "e1", 500) {
+	if !st.explained(txView{ok: true, back: 500}, "txn-1", "e1", -1) {
 		t.Error("a made refund was not counted")
 	}
 }

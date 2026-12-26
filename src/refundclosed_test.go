@@ -116,6 +116,7 @@ func TestManagerSaysNotRefunded(t *testing.T) {
 		w.s.lose, w.s.loseUnsent = 1, true
 		w.refund("e1", 500)
 		w.want("e2", 500, declineRefundNotSent, 1, 0)
+		w.s.now += 300 // two minutes after the request SumUp shows what it has
 		w.wantClosed("e2", 500, no, "", 2, 500)
 		w.wantClosed("e1", 500, no, declineRefundUnknown, 2, 500) // a late repeat is not sent again
 		w.wantClosed("e3", 500, no, "", 3, 1000)
@@ -160,13 +161,14 @@ func TestManagerDecisionIsForThatRefundOnly(t *testing.T) {
 }
 
 // A record of v1.13.0 has no amount. A refund of 300 at SumUp is not the older
-// request for 500, also after a new refund has looked at it.
+// request for 500, also after a new refund has looked at it. Nobody has booked
+// those 300, so nothing is sent beside them.
 func TestUndatedRecordIsNotSettledByAnotherAmount(t *testing.T) {
 	w := newTill(t, newShop())
 	w.kv.put(refundsKey, []byte(`[{"id":"e1","ref":"txn-1","state":"sending"}]`))
 	w.s.refunds["txn-1"] = []shopRefund{{300, sentUnix - day, "REFUNDED"}}
-	w.want("e2", 200, "", 1, 500)
-	w.want("e1", 500, declineRefundUnknown, 1, 500)
+	w.want("e2", 200, declineRefundNotSent, 0, 300)
+	w.want("e1", 500, declineRefundUnknown, 0, 300)
 }
 
 // A whole refund sent again finds nothing left. Beside it only refunds that
@@ -197,7 +199,7 @@ func TestUnreadableRecordsBlockAndAreNeverAlone(t *testing.T) {
 	b := newFakeBlobs()
 	b.deny = true
 	st := refundsOf(memKV{}, linkStore{blobs: b})
-	if !st.sameAmountFound("e", "txn-1", 500) || st.alone("e", "txn-1") || !st.openBeside("e", "txn-1", nil) {
+	if !st.foundUntold("e", "txn-1") || st.alone("e", "txn-1") || !st.openBeside("e", "txn-1", nil) {
 		t.Error("unreadable records were taken as none")
 	}
 }

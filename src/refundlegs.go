@@ -110,7 +110,7 @@ func refundLegs(api sumupAPI, merchantCode string, st refundStore, p eventPayloa
 		return "", declineNoMerchantCode
 	}
 
-	rec := refundRecord{ID: p.EventID, Ref: legs[0].Ref, State: "legs", Legs: make([]legRecord, len(legs))}
+	rec := refundRecord{ID: p.EventID, Ref: legs[0].Ref, Sale: p.OriginalSaleID, State: "legs", Legs: make([]legRecord, len(legs))}
 	for i, l := range legs {
 		rec.Legs[i] = legRecord{Ref: l.Ref, Amount: l.Amount}
 	}
@@ -125,6 +125,7 @@ func refundLegs(api sumupAPI, merchantCode string, st refundStore, p eventPayloa
 		return "", declineRefundUnknown
 	default:
 		rec = old
+		st.nameSale(&rec, p)
 	}
 	save := func() error {
 		if p.EventID == "" {
@@ -168,12 +169,21 @@ func refundLegs(api sumupAPI, merchantCode string, st refundStore, p eventPayloa
 
 	// 2. Other refunds of these payments, before the first call.
 	beside := make([]map[string]bool, len(legs))
+	var refs []string
+	open := false
+	for i, l := range legs {
+		refs = append(refs, l.Ref)
+		open = open || rec.Legs[i].State == ""
+	}
+	if open && !(st.closedNotMade(api, merchantCode, p, refs) && st.settleSaleRefunds(api, merchantCode, p, refs)) {
+		return "", declineRefundNotSent
+	}
 	for i, l := range legs {
 		if rec.Legs[i].State != "" {
 			continue
 		}
 		blocked := false
-		if beside[i], blocked = st.settleOthers(api, merchantCode, p.EventID, l.Ref, l.Amount, l.Full, p.ClosedRefunds); blocked {
+		if beside[i], blocked = st.settleOthers(api, merchantCode, p, l.Ref, l.Amount, l.Full); blocked {
 			logf("sumup: an earlier refund on %s is not settled on the till; nothing more is sent", maskRef(l.Ref))
 			return "", declineRefundNotSent
 		}

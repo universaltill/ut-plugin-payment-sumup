@@ -60,6 +60,7 @@ refund() { call POST "/v1.0/merchants/$M/payments/${2:-$ID}/refunds" --data "{\"
 | 1 | `pair CODE`, set `RD=`, then `call GET "$R/$RD/status"` | 201 [seen]; `ONLINE` and `IDLE` [doc] | The till's reader state |
 | 2 | `pay 1000`, `watch 90`; after 20 s press Pay and Enter | 201. Before Pay: both lookups 404 [seen for foreign], checkout `pending` [doc]. After Pay: 200 `SUCCESSFUL`, `payment_status` [open] | **How late a payment shows** (lines after MARK). Whether the `client` lookup answers one object or `items` |
 | 3 | `ID=$(txn)`; `refund 300`; `show` | 201 [doc]. Transaction stays `SUCCESSFUL` [seen]. A `REFUND` event of 3.00 [doc, not seen]. History: PAYMENT row with `refunded_amount` 3 [doc], REFUND row of -3.00 [seen for a full refund] | The v1.0 refund and its unit: **3.00, not 300.00 or 0.03**. Which of the three places shows it, its status, sign, time and `transaction_code` |
+| 3b | Only read: `show` at once, after 2 min, after 10 min and the next day; write down `refunded_amount` and the REFUND rows each time | 3 every time [open] | Whether SumUp's total can be trusted after a refund, and how soon |
 | 4 | `refund 300` again; `show`, and once more after 5 min | 201; two refunds of 3.00 with different ids | The plugin can tell two equal refunds apart |
 | 5 | `refund 500` (4.00 is left) | 422, `amount_too_high`, `max_refundable_amount` 400 [doc] | **SumUp never gives back more than is left.** The rule "a full refund may be sent again" rests on it |
 | 6 | `refund 400`; then `refund 100`; `show` | 201; then 422 with `max_refundable_amount` 0, or 409 [open] | How "nothing left" looks. The plugin only accepts the 422 with 0 |
@@ -92,6 +93,8 @@ devplugins till of v0.45.1 or later. Open the virtual reader on
 |---|---|
 | 3: the amount is wrong by 100 | **Stop: refunds are live in every shop.** Tell the lead at once |
 | 3: 404 or another 4xx for a correct refund | Set `sumup_refund_legacy_api` = `true` for shops that refund, and fix the call |
+| 3b: `refunded_amount` was right in every reading from two minutes after the refund on, and a REFUND row or event was there | Condition for a later version: a refund that SumUp clearly does not show may then stop blocking after ten minutes (idea in `docs/code-reviews/2026-12-25-closed-refunds.md`) |
+| 3b: `refunded_amount` was still 0, null or missing in any reading from two minutes on | **Stop.** Never build that rule. "Not refunded" rests on the same field with a two-minute wait: tell the lead |
 | 3: neither an event nor a REFUND row for this code | A lost part refund can never be settled by the plugin; look for another place |
 | 4: the same id twice, or one row for both | Change how `src/refundproof.go` tells refunds apart |
 | 5: 201 | **Stop.** Remove every second sending of a full refund |

@@ -3,7 +3,8 @@ package main
 // The refund records of this till: one file (blob) per refund. A list in one
 // storage value lost records when two refunds ran at once and had room for
 // eight. A record is written AND read back before SumUp is asked; without it
-// nothing is sent. "ri-<payment>-<refund>" files find the refunds of a payment.
+// nothing is sent. "ri-<payment>-<refund>" files find the refunds of a payment,
+// "rs-<sale>-<refund>" files those of a sale (v1.14.3).
 //
 // The list of v1.6.0 to v1.13.0 is still read, never written.
 
@@ -43,6 +44,8 @@ func shortHash(s string, n int) string { return fmt.Sprintf("%x", sha256.Sum256(
 func recordName(id string) string { return "rf-" + shortHash(id, 40) }
 
 func indexPrefix(ref string) string { return "ri-" + shortHash(ref, 20) + "-" }
+
+func saleIndexPrefix(sale string) string { return "rs-" + shortHash(sale, 20) + "-" }
 
 // oldList reads the old list. A storage fault may have left two versions
 // (storage and fallback file): a refund that is done in one of them is done.
@@ -129,8 +132,11 @@ func (st refundStore) all(index string) ([]refundRecord, error) {
 	}
 	for _, r := range st.oldList() {
 		_, found, err := st.file(recordName(r.ID))
-		if err != nil {
-			return nil, err
+		if err != nil { // its newest state is not known: open, but only on its own payments
+			r.State, found = refundSending, false
+			for i := range r.Legs {
+				r.Legs[i].State = refundSending
+			}
 		}
 		if !found && !have[r.ID] {
 			have[r.ID] = true
@@ -158,7 +164,7 @@ func (p *part) get() legRecord {
 		return p.rec.Legs[p.leg]
 	}
 	r := p.rec
-	return legRecord{Ref: r.Ref, Amount: r.Amount, State: r.State, At: r.At, Ev: r.Ev}
+	return legRecord{Ref: r.Ref, Amount: r.Amount, State: r.State, At: r.At, Ev: r.Ev, Said: r.Said}
 }
 
 func (p *part) set(l legRecord) {
@@ -166,7 +172,7 @@ func (p *part) set(l legRecord) {
 		p.rec.Legs[p.leg] = l
 		return
 	}
-	p.rec.Amount, p.rec.State, p.rec.At, p.rec.Ev = l.Amount, l.State, l.At, l.Ev
+	p.rec.Amount, p.rec.State, p.rec.At, p.rec.Ev, p.rec.Said = l.Amount, l.State, l.At, l.Ev, l.Said
 }
 
 // on returns every refund on the payment ref except refund id's own.
@@ -190,6 +196,36 @@ func (st refundStore) on(ref, id string) ([]part, error) {
 		}
 	}
 	return out, nil
+}
+
+// saleRefs lists the payments of the refunds of a sale, refund id's own left
+// out. A record from before v1.14.3 names no sale and is not here: which sale it
+// is of is not known, and it must not stop other sales.
+func (st refundStore) saleRefs(sale, id string) (refs []string, err error) {
+	if sale == "" {
+		return nil, nil
+	}
+	recs, err := st.all(saleIndexPrefix(sale))
+	for _, r := range recs {
+		if r.ID == id || r.Sale != sale {
+			continue // the old list is not of this sale
+		}
+		if len(r.Legs) == 0 {
+			refs = append(refs, r.Ref)
+		}
+		for _, l := range r.Legs {
+			refs = append(refs, l.Ref)
+		}
+	}
+	return refs, err
+}
+
+// nameSale writes down the sale of an open refund from before v1.14.3.
+func (st refundStore) nameSale(rec *refundRecord, p eventPayload) {
+	if rec.Sale == "" && p.OriginalSaleID != "" {
+		rec.Sale = p.OriginalSaleID
+		_ = st.save(*rec) // not saved: it stays one of an unknown sale
+	}
 }
 
 // update changes one part, on the newest version of its record.
@@ -227,6 +263,11 @@ func (st refundStore) write(rec refundRecord) error {
 	if rec.State != "" {
 		for ref := range refs {
 			if err := st.putChecked(index(ref), []byte("1")); err != nil {
+				return err
+			}
+		}
+		if rec.Sale != "" {
+			if err := st.putChecked(saleIndexPrefix(rec.Sale)+strings.TrimPrefix(name, "rf-"), []byte("1")); err != nil {
 				return err
 			}
 		}

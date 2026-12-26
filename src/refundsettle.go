@@ -8,10 +8,15 @@ package main
 //
 // "Approved" without sending is only for a refund that is tied to this same
 // event id (ut-docs reference/payment-provider-contract.md). An older refund
-// that SumUp shows as done is settled for its own id only: by its own retry, or
-// by the manager's decision (closed_refunds).
+// that SumUp shows as done is settled for its own id only: by its own retry, by
+// the manager's decision (closed_refunds), or when the till has booked all that
+// SumUp shows (refunded_amount). Until then no other refund is sent beside it,
+// whatever the amount. "Not refunded" is checked before this: refundnotmade.go.
 
-import "slices"
+import (
+	"slices"
+	"strings"
+)
 
 // settleOthers settles the other open refunds on ref. blocked: one stays in
 // doubt. whole: this refund gives back all that the payment took (txView.takes). It may be
@@ -21,7 +26,8 @@ import "slices"
 // does not say how a pending refund counts, so one that is not final or not clear blocks.
 //
 // Time never ends an open part refund: SumUp may not show it (refundproof.go).
-func (st refundStore) settleOthers(api sumupAPI, merchantCode, id, ref string, amount int64, whole bool, closed []closedRefund) (beside map[string]bool, blocked bool) {
+func (st refundStore) settleOthers(api sumupAPI, merchantCode string, p eventPayload, ref string, amount int64, whole bool) (beside map[string]bool, blocked bool) {
+	id, booked, decided := p.EventID, bookedOn(p, ref), decisions(p.ClosedRefunds)
 	parts, err := st.on(ref, id)
 	if err != nil {
 		return nil, true
@@ -33,15 +39,14 @@ func (st refundStore) settleOthers(api sumupAPI, merchantCode, id, ref string, a
 		if l.State != refundSending && l.State != refundFound {
 			continue
 		}
-		decision := decisionOn(closed, p.rec.ID)
-		if decision == "refunded" { // the till has booked it
-			if st.update(p, func(l *legRecord) { l.State = refundDone }) != nil {
+		if decided[p.rec.ID] == "refunded" { // the till has booked it
+			if st.update(p, func(l *legRecord) { l.State, l.Said = refundDone, l.Ev == 0 }) != nil {
 				return nil, true
 			}
 			continue
 		}
-		if l.State == refundFound {
-			continue // sameAmountFound looks at these
+		if l.State == refundFound && booked < 0 {
+			continue // foundUntold looks at these
 		}
 		if api == nil || merchantCode == "" {
 			return nil, true
@@ -53,16 +58,24 @@ func (st refundStore) settleOthers(api sumupAPI, merchantCode, id, ref string, a
 		if !tx.ok || tx.unclear && whole {
 			return nil, true
 		}
+		if l.State == refundFound {
+			if !tx.unclear && booked >= tx.back && tx.back >= l.Amount { // nothing is missing in the till's books
+				if st.update(p, func(l *legRecord) { l.State = refundDone }) != nil {
+					return nil, true
+				}
+			}
+			continue
+		}
 		ev, amount, done, pending := st.provenOther(tx, p, ref)
 		switch {
 		case done:
-			err = st.update(p, func(l *legRecord) { l.State, l.Ev, l.Amount = refundFound, ev, amount })
+			state := refundFound
+			if !tx.unclear && booked >= tx.back {
+				state = refundDone // booked on the till since then
+			}
+			err = st.update(p, func(l *legRecord) { l.State, l.Ev, l.Amount = state, ev, amount })
 		case pending:
 			blocked = true
-		case decision == "not_refunded" && (tx.unclear || st.unbooked(tx, ref, id, l.Amount)):
-			blocked = true // SumUp's record counts more than the choice
-		case decision == "not_refunded": // void: a late repeat of it is not sent
-			err = st.update(p, func(l *legRecord) { l.State = refundVoid })
 		case whole:
 			if beside == nil {
 				beside = map[string]bool{}
@@ -75,47 +88,45 @@ func (st refundStore) settleOthers(api sumupAPI, merchantCode, id, ref string, a
 			return nil, true
 		}
 	}
-	return beside, blocked || st.sameAmountFound(id, ref, amount)
+	return beside, blocked || st.foundUntold(id, ref)
 }
 
-// unbooked: SumUp shows more refunds of amount on ref, at any time, than this
-// till has as made. A wrong clock or a second refund in the same minute must not
-// hide one (review of PR 36). A refund without an amount counts for every amount.
-func (st refundStore) unbooked(tx txView, ref, id string, amount int64) bool {
-	parts, err := st.on(ref, id)
+// settleSaleRefunds settles the open refunds of the same sale on payments that
+// this refund does not touch (refs are its own). false: one was made or cannot be
+// ruled out. SumUp is asked only when there is an open one.
+func (st refundStore) settleSaleRefunds(api sumupAPI, merchantCode string, p eventPayload, refs []string) bool {
+	others, err := st.saleRefs(p.OriginalSaleID, p.EventID)
 	if err != nil {
-		return true
+		return false
 	}
-	seen, booked := 0, 0
-	for _, e := range tx.refunds {
-		if e.minor == 0 || amount == 0 || e.minor == amount {
-			seen++
+	slices.Sort(others)
+	for _, ref := range slices.Compact(others) {
+		if slices.Contains(refs, ref) || strings.HasPrefix(ref, demoRefPrefix) {
+			continue
+		}
+		if _, blocked := st.settleOthers(api, merchantCode, p, ref, 0, false); blocked {
+			logf("sumup: an earlier refund of this sale on %s is not settled on the till; nothing more is sent", maskRef(ref))
+			return false
 		}
 	}
-	for _, p := range parts {
-		switch l := p.get(); l.State {
-		case refundDone, refundFound, refundTaken:
-			if l.Amount == amount || l.Amount == 0 {
-				booked++
-			}
-		}
-	}
-	return seen > booked
+	return true
 }
 
-func decisionOn(closed []closedRefund, id string) string {
+// decisions: what a manager decided, per refund id. Of two decisions about one
+// refund the careful one counts.
+func decisions(closed []closedRefund) map[string]string {
+	out := map[string]string{}
 	for _, c := range closed {
-		if c.RefundID == id {
-			return c.Decision
+		if out[c.RefundID] != "not_refunded" {
+			out[c.RefundID] = c.Decision
 		}
 	}
-	return ""
+	return out
 }
 
-// sameAmountFound: SumUp made an older refund of this amount and the till was
-// never told. This one may be meant as that one, so it is not sent; the older
-// one has to be settled first. An event that another refund has claimed is told.
-func (st refundStore) sameAmountFound(id, ref string, amount int64) bool {
+// foundUntold: SumUp made an older refund and the till was never told, so
+// nothing is sent beside it. An event that another refund has claimed is told.
+func (st refundStore) foundUntold(id, ref string) bool {
 	parts, err := st.on(ref, id)
 	if err != nil {
 		return true
@@ -128,7 +139,7 @@ func (st refundStore) sameAmountFound(id, ref string, amount int64) bool {
 	}
 	return slices.ContainsFunc(parts, func(p part) bool {
 		l := p.get()
-		return l.State == refundFound && l.Amount == amount && !told[l.Ev]
+		return l.State == refundFound && !told[l.Ev]
 	})
 }
 

@@ -225,7 +225,7 @@ func TestHistoryFollowsTheNextPage(t *testing.T) {
 		}
 		return []byte(`{"items":[` + strings.Join(items, ",") + `],"links":[{"rel":"next","href":"limit=100&oldest_ref=r100&transaction_code=TX"}]}`), 200, true
 	})
-	rows, ok := refundRows(api, "M", "TX")
+	rows, _, ok := refundRows(api, "M", "TX")
 	if !ok || len(rows) != 1 || rows[0].minor != 500 || pages != 2 {
 		t.Errorf("ok=%v rows=%+v pages=%d", ok, rows, pages)
 	}
@@ -233,7 +233,7 @@ func TestHistoryFollowsTheNextPage(t *testing.T) {
 	loop := apiFunc(func(m, p string, b []byte) ([]byte, int, bool) {
 		return []byte(`{"items":[{"id":"p","transaction_code":"TX","type":"PAYMENT"}],"links":[{"rel":"next","href":"/v2.1/merchants/M/transactions/history?oldest_ref=a"}]}`), 200, true
 	})
-	if _, ok := refundRows(loop, "M", "TX"); ok {
+	if _, _, ok := refundRows(loop, "M", "TX"); ok {
 		t.Error("an endless history was taken as complete")
 	}
 }
@@ -351,13 +351,15 @@ func TestGoSendsNothingWithoutTheRecord(t *testing.T) {
 	}
 }
 
-// A refund that SumUp shows without an amount counts as unbooked for any amount.
-func TestRefundWithoutAmountIsUnbooked(t *testing.T) {
+// Money that nobody booked is not explained, whatever its amount.
+func TestMoneyNobodyBookedIsNotExplained(t *testing.T) {
 	st := refundsOf(memKV{}, linkStore{blobs: newFakeBlobs()})
-	if !st.unbooked(txView{ok: true, refunds: []refundSeen{{}}}, "txn-1", "e", 500) {
-		t.Error("a refund without an amount was not counted")
+	for booked, want := range map[int64]bool{-1: false, 0: false, 299: false, 300: true} {
+		if st.explained(txView{ok: true, back: 300}, "txn-1", "e", booked) != want {
+			t.Errorf("booked %d", booked)
+		}
 	}
-	if st.unbooked(txView{ok: true, refunds: []refundSeen{{minor: 300}}}, "txn-1", "e", 500) {
-		t.Error("a refund of another amount was counted")
+	if st.explained(txView{back: 0}, "txn-1", "e", 500) {
+		t.Error("a payment that could not be read was explained")
 	}
 }

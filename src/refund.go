@@ -7,6 +7,7 @@ package main
 import (
 	"encoding/json"
 	"net/url"
+	"slices"
 	"strings"
 )
 
@@ -75,11 +76,13 @@ type refundRecord struct {
 	// Legs is set only by a per-leg refund (v1.7.0, ut-docs#6603); a v1.6.0
 	// record has none and is read as one whole-amount refund on Ref.
 	Legs []legRecord `json:"legs,omitempty"`
+	Sale string      `json:"sale,omitempty"` // "" before v1.14.3, or not known
 	// Since v1.14.0 (refundproof.go): what was sent, when (unix seconds) and,
 	// once matched, SumUp's refund event id. Unused when Legs is set.
 	Amount int64 `json:"amount,omitempty"`
 	At     int64 `json:"at,omitempty"`
 	Ev     int64 `json:"ev,omitempty"`
+	Said   bool  `json:"said,omitempty"` // as in legRecord
 }
 
 // legRecord is one leg of a per-leg refund; State "" = not sent.
@@ -89,6 +92,8 @@ type legRecord struct {
 	State  string `json:"state,omitempty"`
 	At     int64  `json:"at,omitempty"` // as in refundRecord
 	Ev     int64  `json:"ev,omitempty"`
+	// Said: done because a manager said so. SumUp did not: it explains no money there.
+	Said bool `json:"said,omitempty"`
 }
 
 // started: money of this refund moved or may have moved.
@@ -152,6 +157,7 @@ func refundAny(api sumupAPI, merchantCode string, kv kvStore, links linkStore, p
 		logf("sumup: an open refund cannot be looked up without the API key and the merchant code")
 		return "", declineRefundUnknown
 	default:
+		st.nameSale(&rec, p)
 		t := legTotal(p, rec.Ref)
 		ev, done := settleRefund(api, merchantCode, st, p.EventID, rec.Ref, p.Amount, rec.At, t > 0 && p.Amount >= t)
 		if !done {
@@ -170,18 +176,24 @@ func refundAny(api sumupAPI, merchantCode string, kv kvStore, links linkStore, p
 			if p.EventID == "" {
 				return nil // an older till sends no id: nothing to repeat
 			}
-			return st.save(refundRecord{ID: p.EventID, Ref: id, State: state, Amount: p.Amount, At: p.Now})
+			return st.save(refundRecord{ID: p.EventID, Ref: id, Sale: p.OriginalSaleID, State: state, Amount: p.Amount, At: p.Now})
 		}
 	}
 	// Every payment of the sale is looked at before anything is sent. "Whole" only
 	// counts with one candidate: the refund could go to another payment.
 	beside := map[string]map[string]bool{}
+	if !st.closedNotMade(api, merchantCode, p, slices.Clone(refs)) {
+		return "", declineRefundNotSent
+	}
+	if slices.ContainsFunc(refs, func(id string) bool { return !strings.HasPrefix(id, demoRefPrefix) }) && !st.settleSaleRefunds(api, merchantCode, p, refs) {
+		return "", declineRefundNotSent
+	}
 	for _, id := range refs {
 		if strings.HasPrefix(id, demoRefPrefix) {
 			continue
 		}
 		t := legTotal(p, id)
-		b, blocked := st.settleOthers(api, merchantCode, p.EventID, id, p.Amount, len(refs) == 1 && t > 0 && p.Amount >= t, p.ClosedRefunds)
+		b, blocked := st.settleOthers(api, merchantCode, p, id, p.Amount, len(refs) == 1 && t > 0 && p.Amount >= t)
 		if blocked {
 			logf("sumup: an earlier refund on %s is not settled on the till; nothing more is sent", maskRef(id))
 			return "", declineRefundNotSent

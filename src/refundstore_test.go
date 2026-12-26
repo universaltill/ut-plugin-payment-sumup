@@ -184,12 +184,13 @@ func TestSettledOpenRefundFreesThePayment(t *testing.T) {
 		w.s.now += 300
 		w.want("e3", 500, "", 2, 1000)
 	})
-	bothShapes(t, func(w *till) { // another amount is another refund
+	bothShapes(t, func(w *till) { // another amount may be meant as a correction of the lost one
 		w.s.lose = 1
 		w.refund("e1", 500)
 		w.s.now += 300
+		w.want("e2", 600, declineRefundNotSent, 1, 500)
+		w.want("e1", 500, "", 1, 500)
 		w.want("e2", 600, "", 2, 1100)
-		w.want("e1", 500, "", 2, 1100)
 	})
 }
 
@@ -208,7 +209,7 @@ func TestWholeRefundPassesAnOpenPart(t *testing.T) {
 		w.want("e1", 500, declineRefundUnknown, 1, 500)
 		w.want("e2", 1250, declineRefundDenied, 2, 500)
 		w.s.hideEvents = false
-		w.want("e3", 1250, "refund_denied", 3, 500)
+		w.want("e3", 1250, declineRefundNotSent, 2, 500) // it shows now: SumUp is not asked
 	})
 	bothShapes(t, func(w *till) { // the open one was the whole payment too, and went through
 		w.s.lose, w.s.hideEvents = 1, true
@@ -367,7 +368,10 @@ func TestOldOpenRecordCanEnd(t *testing.T) {
 		w.kv.put(refundsKey, []byte(old))
 		w.s.refunds["txn-1"] = []shopRefund{{500, sentUnix - 90*day, "REFUNDED"}}
 		w.want("e2", 500, declineRefundNotSent, 0, 500)
-		w.want("e3", 300, "", 1, 800)
+		w.want("e3", 300, declineRefundNotSent, 0, 500)
+		if r := w.after("e3", 300, "", minorPtr(500)); r != "" { // the till has booked it since
+			t.Errorf("booked: %q", r)
+		}
 	})
 }
 
@@ -464,7 +468,7 @@ func TestRefundsAtTheSameTimeAllStayOnRecord(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			p := proofPayload(500)
-			p.EventID, p.OriginalPayments[0].TransactionRef = fmt.Sprintf("e%d", i), fmt.Sprintf("txn-%d", i)
+			p.EventID, p.OriginalSaleID, p.OriginalPayments[0].TransactionRef = fmt.Sprintf("e%d", i), fmt.Sprintf("s%d", i), fmt.Sprintf("txn-%d", i)
 			refundSale(&proofSumUp{postReply: lost, events: "[]"}, testMerchant, kv, links, p)
 		}()
 	}
