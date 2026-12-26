@@ -128,18 +128,19 @@ the plugin's log.
 
 | Code | Meaning |
 |---|---|
-| `refund_denied` | SumUp refused it (a definite 4xx) |
+| `refund_denied` | SumUp refused it (a definite 4xx). More than what is left on the payment: HTTP 400 `max_amount` in the sandbox, with `max_refundable_amount`; SumUp's page documents 422 `amount_too_high`. The plugin knows both (v1.14.4) |
 | `refund_not_sent` | Certain: no refund request left the till. The plugin first reads the payment; without an answer (offline) it sends nothing. Also: another refund on this payment is still open, see below |
 | `refund_outcome_unknown` | Every doubt: no reply, 5xx, 3xx, 408, or an earlier try of this refund that is still open |
 | `refund_partial` | A split refund: one part went back, a later one did not |
 
 **A refund without an answer.** The next try reads the payment at SumUp first: its
-refund events and its rows in the transaction history (in the sandbox a refund
-was a row of its own).
+refund events and its rows in the transaction history (the sandbox showed both, and
+the new `refunded_amount`, when they were read five seconds after a refund).
 
 - The same refund again: one refund of this amount at that moment means that it
   went through. A refund of the whole payment is sent again, because SumUp refuses
-  more than what is left. A part refund is **never** sent again, however long ago
+  more than what is left; "nothing is left" then means that the first request went
+  through (if this till has no other refund on that payment). A part refund is **never** sent again, however long ago
   it was: SumUp not showing it proves nothing. It stays `refund_outcome_unknown`.
 - A new refund on the same payment, or on another card of the same sale (v1.14.3),
   while the first one is not settled:
@@ -203,6 +204,21 @@ takes no other refund, cash neither.
 **Do not refund in SumUp's own app while the refund can still be repeated on the till.**
 Only when this plugin keeps refusing (table above), refund there and write it down: the
 till does not know that refund.
+
+**A split refund that is repeated (v1.14.4).** A refund over two or more SumUp payments was
+interrupted, and a part was never sent. On the repeat the plugin first compares that payment's
+`refunded_amount` at SumUp with what this till has recorded. It sends the part only when SumUp shows
+no money back that the till does not know. Otherwise, or when SumUp cannot be read, has a refund pending or leaves the
+total out, nothing is sent and the answer is `refund_outcome_unknown`. The same when the first part is
+settled only by "nothing is left": SumUp's app may have given back all parts.
+
+- The shop sees: "The payment provider did not confirm this refund, so it may already have been sent to
+  the customer", and the sale takes no other refund.
+- SumUp could not be read: repeat the same refund later. It then finishes by itself.
+- Somebody refunded in SumUp's app: repeating does not help. Look at **every** SumUp payment of the
+  sale in SumUp's app and refund there only what is still missing. Then a manager closes the refund under
+  Payments needing attention: "Mark as handled" up to v0.45.1 (restart the till first; the till does not record that
+  the money went back), *Refunded* on a till that has that choice. Do not refund that sale on the till again.
 
 **Do not go back to an older plugin version while a refund is open.** v1.13.0 and older
 do not read the new record and could send the refund a second time.
@@ -425,10 +441,10 @@ just a no-op). SumUp's published Cloud API docs had no documented
 per-checkout field to enable tipping at write time; revisit if one turns
 up.
 
-**Needs sandbox verification**: `tip_amount`'s presence/type on the
+**Seen in the sandbox only**: `tip_amount`'s presence/type on the
 Transactions API response wasn't confirmed against a live merchant account
-— assumed to be a decimal major-unit number (matching the Refund endpoint's
-`amount` field), converted to minor units. This is decoded independently
+— assumed to be a decimal major-unit number (the sandbox showed `0.0` for a payment
+without a tip and `0.8` for a tip of 0.80 on 2026-12-26), converted to minor units. This is decoded independently
 from the transaction's own id/status (`parseTipAmountMinor`,
 `src/convert.go`) specifically so a wrong guess about `tip_amount`'s shape
 can only ever cost a missed tip — it cannot turn a card the customer
@@ -466,16 +482,15 @@ any live tip amount on a receipt as unconfirmed.
   wrapper) wasn't confirmed; the plugin handles both defensively.
 - `POST /v1.0/merchants/{code}/payments/{id}/refunds` — refund (v1.11.0,
   ut-docs#6695), body `{"amount": <integer minor units>}` (`1250` = 12.50),
-  any 2xx (201) is success. **Not yet sandbox-verified** (owner-run, API only,
-  no reader): a full and a partial refund read back from the history, and
-  whether `{id}` is our stored `transaction_ref` (the transaction `id`) or its
-  `transaction_code`. Until then a 404 declines `refund_denied`; the plugin
+  any 2xx (201) is success. **Verified in the sandbox on 2026-12-26** with direct API
+  calls, see "Verification status": `300` gives back 3.00, and `{id}` is the
+  transaction `id`, our stored `transaction_ref`. A 404 declines `refund_denied`; the plugin
   never retries on the legacy path (it could refund twice). Earlier versions
   sent `POST /v0.1/me/refund/{txn_id}`, which the hidden setting
   `sumup_refund_legacy_api` = `true` still chooses by hand, with a major-unit decimal (answered 204
   in the sandbox 2026-11-17, full refund only); SumUp dropped it from its spec
   in April 2026. A refund shows as a separate history entry; the original keeps
-  `SUCCESSFUL`, so refund state is read from the history. `src/refund_units_test.go`
+  `SUCCESSFUL`, also when all of it went back, so refund state is read from the events and the history. `src/refund_units_test.go`
   pins 12.50, a partial leg, a reversal and a penny.
 
 ## Test mode (setting `sumup_test_mode`, default off)
@@ -503,15 +518,40 @@ The affiliate key is the constant in `src/affiliate.go`; the build has no key
 injection. For sandbox checks edit the constant locally and never commit it;
 the sandbox key is separate from the live one.
 
-## Verification status (2026-11-17)
+## Verification status (2026-12-26)
 
 Verified in the SumUp **sandbox only**; no physical reader has been tested.
 Sandbox readers are Virtual Solo (virtual-solo.sumup.com), which is not a
 substitute for a physical Solo. It came online only in a clean browser window
 (a normal session got a 403 on its WebSocket) and only for a short while, so
-pair and run all tests right after getting the pairing code. Still unverified: tips, the
-`client_transaction_id` poll's response envelope, and the live affiliate key
+pair and run all tests right after getting the pairing code. Still unverified: a tip on a real
+reader, the `client_transaction_id` poll's response envelope, and the live affiliate key
 on a live reader.
+
+**Refunds, sandbox, 2026-12-26** (one payment of 10.00 GBP; SumUp's API called directly by
+a script, the answers are in `src/testdata/`). Proven:
+
+- the amount is in minor units, and part refunds work: 3.00, 3.00 and 4.00 went back;
+- SumUp refuses more than what is left: HTTP 400 `max_amount` with `max_refundable_amount`
+  400, and 0 when nothing is left;
+- the payment's row in the history says `refunded_amount` 0, 3, 6, 10, five seconds after each
+  refund. The transaction itself has `null` there;
+- a refund is an event and a history row, status `REFUNDED`, with a **positive** amount. Two
+  equal refunds have two event ids. The id in the refund's own answer is another one;
+- payouts are in the same event lists and change nothing;
+- a payment of 8.00 with a tip of 10 % chosen on the reader: `amount` 8.8, `tip_amount` 0.8. A refund of
+  880 gave all of it back; its history row has the payment's `transaction_code`, and the transaction
+  still says `SUCCESSFUL`.
+
+**Payments, sandbox, the same day** (Virtual Solo, API only): a declined card is `FAILED` about three
+seconds after the start, and the checkout says `failed` with `payment_status` `failed`. After a terminate the
+transaction was `FAILED` at once. Pay and terminate at the same moment: once the checkout said `cancelled` with
+`payment_status` null while the transaction was `PENDING`, then both failed; once the terminate was answered
+202 **and the payment went through**. So a 202, or `cancelled` without a `payment_status`, is no end, as the
+plugin has it. A start on an offline reader is refused with 422 `READER_OFFLINE`.
+
+Not proven: this plugin on a till against SumUp, a real card or reader, how late a payment can show at worst, a refund that is still pending, the history a day later, a refund
+in SumUp's own app, and the hidden old refund call with a part refund.
 
 ## Settlement parsing for reconcile (ut-docs#6579)
 

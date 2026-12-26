@@ -145,6 +145,9 @@ func refundLegs(api sumupAPI, merchantCode string, st refundStore, p eventPayloa
 		return save()
 	}
 
+	repeated := rec.started()
+	unsent := func(i int) bool { return rec.Legs[i].State == "" && !strings.HasPrefix(legs[i].Ref, demoRefPrefix) }
+
 	// 1. Legs of an earlier try.
 	for i, l := range legs {
 		switch rec.Legs[i].State {
@@ -155,7 +158,10 @@ func refundLegs(api sumupAPI, merchantCode string, st refundStore, p eventPayloa
 		case refundFound:
 			set(i, refundDone, rec.Legs[i].Ev)
 		case refundSending:
-			ev, done := settleRefund(api, merchantCode, st, p.EventID, l.Ref, l.Amount, rec.Legs[i].At, l.Full)
+			ev, done, byRefusal := settleRefund(api, merchantCode, st, p.EventID, l.Ref, l.Amount, rec.Legs[i].At, l.Full)
+			for j := range legs {
+				done = done && !(byRefusal && unsent(j))
+			}
 			if !done {
 				logf("sumup: refund leg %s (%d) outcome unknown", maskRef(l.Ref), l.Amount)
 				return "", declineRefundUnknown // the record stays: a later retry looks again
@@ -186,6 +192,15 @@ func refundLegs(api sumupAPI, merchantCode string, st refundStore, p eventPayloa
 		if beside[i], blocked = st.settleOthers(api, merchantCode, p, l.Ref, l.Amount, l.Full); blocked {
 			logf("sumup: an earlier refund on %s is not settled on the till; nothing more is sent", maskRef(l.Ref))
 			return "", declineRefundNotSent
+		}
+	}
+
+	// A repeat: a leg that was not sent may have been given back in SumUp's own
+	// app since then. Compared before any of them is sent.
+	for i, l := range legs {
+		if repeated && unsent(i) && !st.nothingUnknownBack(api, merchantCode, p, l.Ref) {
+			logf("sumup: SumUp shows money back on %s that this till does not know, or cannot say; it is not sent", maskRef(l.Ref))
+			return "", declineRefundUnknown
 		}
 	}
 

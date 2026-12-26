@@ -66,6 +66,7 @@ func TestRefundStorageFailureAfterFirstLegIsPartial(t *testing.T) {
 func TestRefundStorageFailureOnLaterCandidateNoFalseApproval(t *testing.T) {
 	api := newLegFake(map[string]int64{"txn-A": 3000, "txn-B": 3000})
 	api.refunded["txn-A"] = 1000 // refunded earlier elsewhere: 2000 left
+	api.conflict = true
 	kv := newCapKV()
 	blobs := &faultyBlobs{fakeBlobs: newFakeBlobs(), match: `"ref":"txn-B","state":"sending"`}
 	links := linkStore{blobs: blobs}

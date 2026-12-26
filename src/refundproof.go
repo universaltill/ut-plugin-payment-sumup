@@ -60,7 +60,7 @@ func (r refundSeen) clear() bool { return r.final && r.ev != 0 && r.minor > 0 &&
 func seenRefund(ev int64, amount json.RawMessage, timestamp, status string) refundSeen {
 	r := refundSeen{ev: ev, final: status == "REFUNDED" || status == "SUCCESSFUL"}
 	if minor, ok := knownMinor(amount); ok {
-		r.minor = max(minor, -minor) // a history row shows the refund as -1.00
+		r.minor = max(minor, -minor) // a history row showed -1.00 on 2026-11-17 and 3.00 on 2026-12-26
 	}
 	if at, err := time.Parse(time.RFC3339Nano, timestamp); err == nil {
 		r.at = at.Unix()
@@ -287,55 +287,58 @@ func provenRefund(st refundStore, tx txView, eventID, ref string, amount, sentAt
 }
 
 // settleRefund answers a retry of a refund that is on record as open. full: the
-// refund is all that the payment took. done false = not known.
-func settleRefund(api sumupAPI, merchantCode string, st refundStore, eventID, ref string, amount, sentAt int64, full bool) (ev int64, done bool) {
+// refund is all that the payment took. done false = not known. byRefusal: done
+// only because SumUp says that nothing is left. That is right for this payment,
+// but SumUp's own app may have given it back, so it frees no other one.
+func settleRefund(api sumupAPI, merchantCode string, st refundStore, eventID, ref string, amount, sentAt int64, full bool) (ev int64, done, byRefusal bool) {
 	tx := readTransaction(api, merchantCode, ref)
 	if ev, ok, _ := provenRefund(st, tx, eventID, ref, amount, sentAt); ok {
-		return ev, true
+		return ev, true, false
 	}
 	if !full || tx.unclear || !tx.takes(amount) {
-		return 0, false
+		return 0, false, false
 	}
 	r := sendRefund(api, merchantCode, ref, amount)
 	if r.done {
 		st.voidBeside(ref, eventID)
-		return 0, true
+		return 0, true, false
 	}
 	if r.nothingLeft && st.alone(eventID, ref) {
-		return 0, true // with another refund of ours, it could be that one
+		return 0, true, true // with another refund of ours, it could be that one
 	}
 	// Lost again, or refused but not because the money is already back: that
 	// says nothing about the first request.
-	return 0, false
+	return 0, false, false
 }
 
-// nothingLeft reads SumUp's 422 {"errors":[{"code":"INVALID_AMOUNT",
-// "reason":"amount_too_high","max_refundable_amount":0}]}.
-func nothingLeft(status int, body []byte) bool {
-	if status != 422 {
-		return false
-	}
+// maxRefundable is what SumUp says is left to refund (minor units), when it
+// refused a refund because the amount is above that. Two forms: the sandbox
+// answered HTTP 400 {"errors":[{"code":"max_amount","max_refundable_amount":400}]}
+// (2026-12-26, ut-docs#8546), its page documents a 422 with "reason":
+// "amount_too_high". Any other refusal, and one without that number: not known.
+func maxRefundable(status int, body []byte) (left int64, ok bool) {
 	var b struct {
 		Errors []struct {
+			Code   string `json:"code"`
 			Reason string `json:"reason"`
 			Max    *int64 `json:"max_refundable_amount"`
 		} `json:"errors"`
 	}
 	if json.Unmarshal(body, &b) != nil {
-		return false
+		return 0, false
 	}
 	for _, e := range b.Errors {
-		if e.Reason == "amount_too_high" && e.Max != nil && *e.Max == 0 {
-			return true
+		tooHigh := status == 400 && e.Code == "max_amount" || status == 422 && e.Reason == "amount_too_high"
+		if tooHigh && e.Max != nil && *e.Max >= 0 {
+			return *e.Max, true
 		}
 	}
-	return false
+	return 0, false
 }
 
 // refundLegacySetting ("true") sends refunds to the endpoint used before
 // v1.11.0. It is a hidden, manual way back in case SumUp refuses the v1.0 one
-// for a shop: v1.0 has never run against real SumUp, the old one did
-// (2026-11-17, one full refund). Never chosen automatically: a fallback after
+// for a shop. Both worked in the sandbox (v1.0 on 2026-12-26). Never chosen automatically: a fallback after
 // an unclear answer could refund twice.
 const refundLegacySetting = "sumup_refund_legacy_api"
 

@@ -2,7 +2,12 @@
 
 For whoever holds the sandbox account. It tests what so far only ran against our own fake: refunds (**live in every
 shop**) and the features behind `sumup_capabilities_preview` (**off**). Sources: SumUp's API reference, read 2026-12-24;
-sandbox notes of 2026-11-17 (ut-docs#6561). Nobody has run this plan yet.
+sandbox notes of 2026-11-17 (ut-docs#6561).
+
+**Run so far, 2026-12-26:** steps 1, 3, 4, 5 and 6 and the start of 3b, with a script that calls SumUp's API directly
+(one payment of 10.00, Virtual Solo). Later that day by hand, also API only: steps 9, 10, 11 and 12, with a full refund of 12. Their answers are in the tables as **[seen 12-26]** and in
+`src/testdata/sumup-sandbox-2026-12-26.json`. `src/sandboxreader_test.go`. **Still open:** the timing of a paid card (step 2), the later readings of 3b, step 7, the
+receipt (8) and all of part 2 (the plugin on a till).
 
 "Expected" says where it comes from: **[doc]** SumUp's reference, **[seen]** sandbox 2026-11-17, **[open]** nobody knows:
 write down what you see, there is no wrong answer.
@@ -57,19 +62,19 @@ refund() { call POST "/v1.0/merchants/$M/payments/${2:-$ID}/refunds" --data "{\"
 
 | # | Do | Expected | Proves |
 |---|---|---|---|
-| 1 | `pair CODE`, set `RD=`, then `call GET "$R/$RD/status"` | 201 [seen]; `ONLINE` and `IDLE` [doc] | The till's reader state |
+| 1 | `pair CODE`, set `RD=`, then `call GET "$R/$RD/status"` | 201 [seen]; `ONLINE` [seen 12-26] and `IDLE` [doc] | The till's reader state |
 | 2 | `pay 1000`, `watch 90`; after 20 s press Pay and Enter | 201. Before Pay: both lookups 404 [seen for foreign], checkout `pending` [doc]. After Pay: 200 `SUCCESSFUL`, `payment_status` [open] | **How late a payment shows** (lines after MARK). Whether the `client` lookup answers one object or `items` |
-| 3 | `ID=$(txn)`; `refund 300`; `show` | 201 [doc]. Transaction stays `SUCCESSFUL` [seen]. A `REFUND` event of 3.00 [doc, not seen]. History: PAYMENT row with `refunded_amount` 3 [doc], REFUND row of -3.00 [seen for a full refund] | The v1.0 refund and its unit: **3.00, not 300.00 or 0.03**. Which of the three places shows it, its status, sign, time and `transaction_code` |
-| 3b | Only read: `show` at once, after 2 min, after 10 min and the next day; write down `refunded_amount` and the REFUND rows each time | 3 every time [open] | Whether SumUp's total can be trusted after a refund, and how soon |
-| 4 | `refund 300` again; `show`, and once more after 5 min | 201; two refunds of 3.00 with different ids | The plugin can tell two equal refunds apart |
-| 5 | `refund 500` (4.00 is left) | 422, `amount_too_high`, `max_refundable_amount` 400 [doc] | **SumUp never gives back more than is left.** The rule "a full refund may be sent again" rests on it |
-| 6 | `refund 400`; then `refund 100`; `show` | 201; then 422 with `max_refundable_amount` 0, or 409 [open] | How "nothing left" looks. The plugin only accepts the 422 with 0 |
+| 3 | `ID=$(txn)`; `refund 300`; `show` | [seen 12-26]: 201. Transaction stays `SUCCESSFUL`, its own `refunded_amount` is null. A `REFUND` event of 3.0, status `REFUNDED`, in `events` and `transaction_events`; a `PAYOUT` event beside it. History: PAYMENT row with `refunded_amount` 3.0, REFUND row of **+3.0** (a full refund showed a negative row on 2026-11-17). The answer's own `id` is a UUID, not the event id | The v1.0 refund and its unit: **3.00, not 300.00 or 0.03**. Which of the three places shows it, its status, sign, time and `transaction_code` |
+| 3b | Only read: `show` at once, after 2 min, after 10 min and the next day; write down `refunded_amount` and the REFUND rows each time | 3 every time: right five seconds after each refund [seen 12-26]; after 2 and 10 minutes and the next day [open] | Whether SumUp's total can be trusted after a refund, and how soon |
+| 4 | `refund 300` again; `show`, and once more after 5 min | 201; two refunds of 3.0 with different event ids [seen 12-26] | The plugin can tell two equal refunds apart |
+| 5 | `refund 500` (4.00 is left) | **400**, `code` `max_amount`, `max_refundable_amount` 400 [seen 12-26]. SumUp's page says 422, `amount_too_high` [doc] | **SumUp never gives back more than is left.** The rule "a full refund may be sent again" rests on it |
+| 6 | `refund 400`; then `refund 100`; `show` | 201; then the same 400 with `max_refundable_amount` 0 [seen 12-26] | How "nothing left" looks. The plugin accepts the 400 and the documented 422, only with 0 (v1.14.4) |
 | 7 | `refund 100 "$CODE"` (nothing is left, so no money moves) | 404 [open] | The path wants the transaction `id`, not its code |
 | 8 | `call GET "/v1.1/receipts/$ID?mid=$M"` | 200 with card data [doc] | Card lines on the receipt |
-| 9 | `pay 1100`, `watch 100`; after 10 s press Pay and Enter | Declined on the reader; 404, then `FAILED` [seen]; checkout `failed`, `payment_status` [open] | How late a **refused** card shows; whether the checkout says it earlier |
-| 10 | `pay 500`; do not touch the reader; `stop`; `watch 90` | 202 [seen]; `FAILED` later [seen]; checkout `cancelled` [open], `payment_status` [open] | Whether Cancel on the till can be confirmed, and how fast |
-| 11 | `pay 700`; press Pay and run `stop` at the same moment; `watch 100` | [open] | **Whether a checkout can say `cancelled` while the payment went through**, and how late that payment shows |
-| 12 | `pay 800 ',"tip_rates":[0.1,0.15,0.2],"tip_timeout":30'`; choose 10 %; `ID=$(txn)`; `show` | 201; 8.80 with `tip_amount` 0.8 [doc]. The virtual reader may show no tip screen [open] | `amount` includes the tip, and the format of `tip_amount` |
+| 9 | `pay 1100`, `watch 100`; after 10 s press Pay and Enter | Declined on the reader; 404 and checkout `pending`, `payment_status` null; about 3 s after the start `FAILED`, checkout `failed`, `payment_status` `failed`, reason "Authorization declined" [seen 12-26] | How late a **refused** card shows; whether the checkout says it earlier |
+| 10 | `pay 500`; do not touch the reader; `stop`; `watch 90` | 202; at once `FAILED`, checkout `cancelled`, `payment_status` `failed` [seen 12-26] | Whether Cancel on the till can be confirmed, and how fast |
+| 11 | `pay 700`; press Pay and run `stop` at the same moment; `watch 100` | [seen 12-26], two runs. 1: about a second `PENDING` with checkout `cancelled`, `payment_status` null; then `FAILED` and `failed`. 2: 202, **but paid**: `SUCCESSFUL`, checkout `successful`, `payment_status` `successful` | **Whether a checkout can say `cancelled` while the payment went through**, and how late that payment shows |
+| 12 | `pay 800 ',"tip_rates":[0.1,0.15,0.2],"tip_timeout":30'`; choose 10 %; `ID=$(txn)`; `show` | 201; `amount` 8.8 with `tip_amount` 0.8; a refund of 880 gives all of it back, its row has the payment's `transaction_code` [seen 12-26] | `amount` includes the tip, and the format of `tip_amount` |
 
 ## 2. The plugin on a debug till (15 min)
 
@@ -98,7 +103,7 @@ devplugins till of v0.45.1 or later. Open the virtual reader on
 | 3: neither an event nor a REFUND row for this code | A lost part refund can never be settled by the plugin; look for another place |
 | 4: the same id twice, or one row for both | Change how `src/refundproof.go` tells refunds apart |
 | 5: 201 | **Stop.** Remove every second sending of a full refund |
-| 6: 409 for "nothing left" | Accept that answer in `nothingLeft`, if it differs from other 409 answers |
+| 6: another answer for "nothing left" | Add it to `maxRefundable` (`src/refundproof.go`), if it differs from other refusals. Done for the 400 of 2026-12-26 |
 | 2, 9, 11: anything shows more than 60 s after its MARK or `stop` | Raise `endProof` (`src/readerwait.go`) above it before the preview goes on |
 | 9, 10: `payment_status` is always null | Cancel and timeouts stay "unknown" with today's rule; the preview is of little use until that is solved |
 | 11: `cancelled` together with `payment_status` cancelled, and the payment went through | Do not switch the preview on |

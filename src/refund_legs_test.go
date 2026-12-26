@@ -103,7 +103,7 @@ func TestLegsTwoLegsEachOwnAmount(t *testing.T) {
 }
 
 func TestLegsSecondFailsThenRetry(t *testing.T) {
-	api := newLegFake(map[string]int64{"txn-AAAA1111": 3000, "txn-BBBB2222": 100}) // B too small: 409
+	api := newLegFake(map[string]int64{"txn-AAAA1111": 3000, "txn-BBBB2222": 100}) // B too small: refused
 	kv, links := legEnv()
 	lines := captureLog(t)
 	p := lp(5000, "e1", leg("txn-AAAA1111", 3000, 0, ra(3000)), leg("txn-BBBB2222", 2000, 0, ra(2000)))
@@ -160,7 +160,7 @@ func TestLegsSendingFullResend(t *testing.T) {
 	if _, dec := refundSale(api, testMerchant, kv, links, p); dec != declineRefundUnknown {
 		t.Fatalf("dec=%q, want unknown", dec)
 	}
-	id, dec := refundSale(api, testMerchant, kv, links, p) // resend gets 422 "nothing left": ours
+	id, dec := refundSale(api, testMerchant, kv, links, p) // resend gets "nothing left": ours
 	if dec != "" || id != "txn-A" || api.refunded["txn-B"] != 2000 || api.refunded["txn-A"] != 3000 {
 		t.Fatalf("id=%q dec=%q refunded=%v", id, dec, api.refunded)
 	}
