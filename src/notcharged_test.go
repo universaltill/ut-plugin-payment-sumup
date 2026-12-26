@@ -87,7 +87,7 @@ func TestInferredEndWithThePreview(t *testing.T) {
 		t.Fatalf("fresh try after it: %+v checkouts=%d", out, len(f.checkouts))
 	}
 	// The status hook does not call it declined either.
-	b, _ := statusHookFromSettings(func(k string) string {
+	b := statusHookFromSettings(func(k string) string {
 		return map[string]string{"sumup_capabilities_preview": "true", "sumup_api_key": "k", "sumup_merchant_code": "M1"}[k]
 	}, func(string, string) sumupAPI { return f }, kv, clk, eventPayload{AuthorizeRequestID: "a"})
 	if strings.Contains(string(b), "declined") {

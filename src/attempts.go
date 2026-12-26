@@ -19,10 +19,11 @@ type attemptEntry struct {
 	Ref string `json:"ref"`           // provider reference (PaymentIntent / client_transaction_id)
 	Seq int    `json:"seq,omitempty"` // provider-side attempt counter for this id
 	At  int64  `json:"at,omitempty"`  // unix seconds the provider request started
-	// Only with the capabilities preview on (readerwait.go):
-	Checkout string `json:"co,omitempty"`  // SumUp checkout_id
-	Reader   string `json:"rd,omitempty"`  // the reader it was started on
-	Ended    int64  `json:"end,omitempty"` // unix seconds we first saw it over without a transaction
+	// For the outcome lookup (status.go) and the preview (readerwait.go):
+	Checkout string `json:"co,omitempty"` // SumUp checkout_id
+	Reader   string `json:"rd,omitempty"` // the reader it was started on
+	// Only with the capabilities preview on:
+	Ended int64 `json:"end,omitempty"` // unix seconds we first saw it over without a transaction
 	// Unproven: references of earlier tries of this id that were closed only by
 	// the inference "no transaction, time over, reader idle" (sale.go). Kept by
 	// every later write of the id until SumUp shows each one FAILED, CANCELLED
@@ -50,7 +51,7 @@ func findAttempt(kv kvStore, id string) (attemptEntry, bool) {
 
 // putAttempt stores e (replacing any entry with its id), newest last,
 // trimmed to maxAttempts. A no-op for an empty id (an older till sends none).
-// The error matters where the record is the only proof (sale.go).
+// No payment starts when its record cannot be saved (reader.go, gocheckout.go).
 func putAttempt(kv kvStore, e attemptEntry) error {
 	if e.ID == "" {
 		return nil
@@ -70,7 +71,7 @@ func putAttempt(kv kvStore, e attemptEntry) error {
 	}
 	b, _ := json.Marshal(list)
 	if err := kv.put(attemptsKey, b); err != nil {
-		logf("sumup: could not save the attempt record (%v); a retry of this sale may start a new charge", err)
+		logf("sumup: could not save the record of a payment (%v)", err)
 		return err
 	}
 	return nil

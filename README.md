@@ -323,6 +323,21 @@ on `original_payments[]` is accepted and ignored: a removed or offline reader
 never blocks a refund. Amounts to the reader checkout stay integer minor
 units; reader ids are logged masked at most.
 
+## Outcome lookup (v1.14.5)
+
+Hook `payment.sumup.status`: what SumUp knows about a payment whose outcome the
+till does not know (ut-docs#6577). It works for every shop; up to v1.14.4 it was
+part of the preview below, and a till that asks would have kept the sale locked.
+It only reads. `approved` needs the amount the till asked for, `declined` and
+`cancelled` need SumUp's own FAILED or CANCELLED, and everything else is
+`pending`. A checkout that is over but has no transaction is believed after 60
+seconds, counted from the first time the till asked. The card lines for the
+receipt are sent only with the preview on.
+
+A payment is started only when the plugin could save its record of it. If it
+cannot, nothing is sent and the till says that the card reader could not start
+(`reader_not_ready`).
+
 ## Capabilities preview (off by default, UNVERIFIED)
 
 Built and tested only against a fake SumUp made from SumUp's published API
@@ -351,9 +366,6 @@ With it on (v1.14.0):
   no checkout to ask about and the reader has been idle for a minute, that try
   ends `outcome_unknown` too (v1.14.1; before, `reader_timeout`): see "Pay again
   after a payment that was never found".
-- **Outcome lookup** (hook `payment.sumup.status`): what SumUp knows about a
-  payment whose outcome the till does not know. Built against the proposed
-  contract text of ut-docs#6577; no released till calls it yet.
 - **Tip screen**: `sumup_tip_percents` (three percentages) and
   `sumup_tip_timeout` (30 to 120 seconds). It is left out when the till does
   not wait long enough for it.

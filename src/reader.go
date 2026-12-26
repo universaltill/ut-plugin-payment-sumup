@@ -155,7 +155,7 @@ func (c *readerCharger) stopLater(paid *transactionPollEntry) {
 		return
 	}
 	on := *c
-	if rec.Reader != "" {
+	if c.caps && rec.Reader != "" {
 		on.readerID = rec.Reader
 	}
 	later, ok := (*transactionPollEntry)(nil), false
@@ -163,7 +163,7 @@ func (c *readerCharger) stopLater(paid *transactionPollEntry) {
 		later, ok = on.lookup(rec.Ref)
 	}
 	over := ok && later != nil && (later.Status == "SUCCESSFUL" || isFailed(later)) || rec.Ended != 0
-	if !over && rec.Checkout != "" {
+	if !over && c.caps && rec.Checkout != "" {
 		switch on.checkoutStatus(&rec) {
 		case "FAILED", "CANCELLED", checkoutGone:
 			over = true
@@ -252,8 +252,8 @@ func (c *readerCharger) try() readerOutcome {
 	// 30 s while SumUp has already taken the checkout and the reply hangs;
 	// the re-tap of Pay must then find and settle it, not start a second one.
 	rec := c.attempt(foreignID, "", startedAt)
-	if foreignID != "" {
-		putAttempt(c.kv, rec)
+	if foreignID != "" && putAttempt(c.kv, rec) != nil {
+		return refusedReader(earlySaleCode(c.kv, c.requestID, declineNotRecorded))
 	}
 	body, status, ok := c.api.call("POST", c.readerPath("checkout"), reqBody)
 	var checkout struct {
@@ -361,14 +361,11 @@ func (c *readerCharger) try() readerOutcome {
 	return refusedReader("outcome_unknown")
 }
 
-// attempt is the record of a started checkout; the checkout id and the reader
-// are kept only with the preview on.
+// attempt is the record of a started checkout. The checkout id and the reader
+// are for the outcome lookup (status.go) and, with the preview on, for settling;
+// with the preview off the payment itself does not use them.
 func (c *readerCharger) attempt(ref, checkoutID string, at int64) attemptEntry {
-	e := attemptEntry{ID: c.requestID, Ref: ref, At: at}
-	if c.caps {
-		e.Checkout, e.Reader = checkoutID, c.readerID
-	}
-	return e
+	return attemptEntry{ID: c.requestID, Ref: ref, At: at, Checkout: checkoutID, Reader: c.readerID}
 }
 
 // settleEarlier resolves a retry's earlier checkout. done=false means a fresh
