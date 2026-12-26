@@ -20,9 +20,11 @@ type leftoverSumUp struct {
 	stopPath string
 	onRead   func()
 	reads    int
+	calls    int // every request, also to an address SumUp does not know
 }
 
 func (f *leftoverSumUp) call(m, p string, b []byte) ([]byte, int, bool) {
+	f.calls++
 	switch {
 	case f.down:
 		return nil, 0, false
@@ -93,28 +95,29 @@ func TestCancelNeverStopsWhatItCannotProve(t *testing.T) {
 		name  string
 		edit  func(f *leftoverSumUp, kv memKV)
 		taken bool // true = the machine no longer asks for this payment
+		asks  int  // requests sent to SumUp
 	}{
-		{"paid", func(f *leftoverSumUp, _ memKV) { f.checkout = "successful" }, true},
-		{"failed", func(f *leftoverSumUp, _ memKV) { f.checkout = "failed" }, true},
-		{"cancelled", func(f *leftoverSumUp, _ memKV) { f.checkout = "cancelled" }, true},
+		{"paid", func(f *leftoverSumUp, _ memKV) { f.checkout = "successful" }, true, 1},
+		{"failed", func(f *leftoverSumUp, _ memKV) { f.checkout = "failed" }, true, 1},
+		{"cancelled", func(f *leftoverSumUp, _ memKV) { f.checkout = "cancelled" }, true, 1},
 		// Sandbox 2026-12-26: an expired checkout was paid on the reader afterwards.
-		{"expired", func(f *leftoverSumUp, _ memKV) { f.checkout = "expired" }, false},
-		{"a new word", func(f *leftoverSumUp, _ memKV) { f.checkout = "parked" }, false},
-		{"unknown to SumUp", func(f *leftoverSumUp, _ memKV) { f.checkout = "" }, false},
-		{"no connection", func(f *leftoverSumUp, _ memKV) { f.down = true }, false},
+		{"expired", func(f *leftoverSumUp, _ memKV) { f.checkout = "expired" }, false, 1},
+		{"a new word", func(f *leftoverSumUp, _ memKV) { f.checkout = "parked" }, false, 1},
+		{"unknown to SumUp", func(f *leftoverSumUp, _ memKV) { f.checkout = "" }, false, 1},
+		{"no connection", func(f *leftoverSumUp, _ memKV) { f.down = true }, false, 1},
 		{"start answer lost, no checkout id", func(_ *leftoverSumUp, kv memKV) {
 			_ = putAttempt(kv, attemptEntry{ID: "a", Ref: "ut-a-1", Reader: "rdr_1"})
-		}, false},
+		}, false, 0},
 		{"Go payment", func(_ *leftoverSumUp, kv memKV) {
 			_ = putAttempt(kv, attemptEntry{ID: "a", Ref: "utgo-a", Checkout: "co-1", Reader: "rdr_1"})
-		}, false},
-		{"no record", func(_ *leftoverSumUp, kv memKV) { delete(kv, attemptsKey) }, false},
+		}, false, 0},
+		{"no record", func(_ *leftoverSumUp, kv memKV) { delete(kv, attemptsKey) }, false, 0},
 	} {
 		f, kv, clk := leftoverWorld()
 		c.edit(f, kv)
 		taken := cancelLeftover(t, "", f, kv, clk, eventPayload{AuthorizeRequestID: "a", Now: clk.t.Unix()})
-		if f.stops != 0 || taken != c.taken {
-			t.Errorf("%s: %d stops, taken %v; want none and %v", c.name, f.stops, taken, c.taken)
+		if f.stops != 0 || taken != c.taken || f.calls != c.asks {
+			t.Errorf("%s: %d stops, taken %v, %d requests; want none, %v and %d", c.name, f.stops, taken, f.calls, c.taken, c.asks)
 		}
 	}
 }

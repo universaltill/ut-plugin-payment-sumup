@@ -16,8 +16,8 @@ With the preview off the hook refused; with it on it left a mark for a payment c
 ## Risks for the reviewer
 
 1. **Another sale must never be stopped.** SumUp's terminate names no payment (SumUp's OpenAPI file, read 2026-12-26), so the proof is the checkout's own `pending`. One gap stays on a reader shared by two tills: another
-   till can start a sale while SumUp still says that ours is `pending`. That is the moment between that read and the stop, and also the time from the end of our payment until SumUp shows it, which nobody has
-   measured yet. That sale would end without a charge. The payment flow itself has had such a gap since v1.14.0 (`settleCaps`).
+   till can start a sale while SumUp still says that ours is `pending`. That is the moment between that read and the stop, and also the time from the end of our payment until SumUp shows it, measured
+   on the virtual reader of the sandbox (2026-12-26, five runs): under about 1.5 s after the reader is finished. A real Solo was not measured. That sale would end without a charge. The payment flow itself has had such a gap since v1.14.0 (`settleCaps`).
 2. **A lost answer to the start request leaves no checkout id.** Then nothing is stopped and the cashier must cancel on the reader: ut-docs#8848 stays open for that case. SumUp has no call that lists a reader's checkouts.
 3. The time: one read, one stop, three reads with a second between. The till allows 8 s. A slow connection can use that up; then the till sees no answer, which it treats like "not stopped".
 4. The payment flow writes storage twice more (the note and its end). A failed write is only logged. Without a note a running payment would be stopped by the hook as well as by its own call.
@@ -26,6 +26,7 @@ With the preview off the hook refused; with it on it left a mark for a payment c
 
 ## Tests
 
-`src/leftover_test.go`, red first. Mutations: a stop without the `pending` proof, and ignoring the running call, both fail a test. Not run yet: the sandbox.
+`src/leftover_test.go`, red first. Mutations: a stop without the `pending` proof, and ignoring the running call, both fail a test. The review ran
+six, five were caught; the sixth (no check for an empty checkout id) is caught now, because the test counts every request. Not run yet: the sandbox.
 
 Merging to `main` tags v1.14.6 and publishes it by itself.
