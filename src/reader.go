@@ -137,6 +137,12 @@ func isFailed(t *transactionPollEntry) bool {
 // reader prompts for a tip depends on the merchant's own SumUp settings; see
 // README "Tips".
 func (c *readerCharger) run() readerOutcome {
+	wait := c.wait
+	if !c.caps {
+		wait = 0 // plan(): then the call ends within the plain 30 s
+	}
+	noteRunning(c.kv, c.requestID, c.start, wait)
+	defer forgetRunning(c.kv, c.requestID)
 	if t := recheckUnproven(c.kv, c.requestID, c.canCall, c.lookup); t != nil {
 		c.stopLater(t)
 		return paidReader(t)
